@@ -1,0 +1,6 @@
+{
+  "smsProvider": "aliyun",
+  "smsSchemeName": "",
+  "smsSignName": "速通互联验证码",
+  "smsTemplateCode": "100001"
+}

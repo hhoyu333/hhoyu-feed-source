@@ -1,0 +1,34 @@
+node_modules/
+dist/
+dist.failed-downloadbox/
+dist.prev-ui/
+public/downloads/
+server/data.db
+server/data.db-wal
+server/data.db-shm
+server/db.sqlite
+server/uploads/
+server/private-uploads/
+server/tmp/
+# User-uploaded content (hash-named files leaked at server root)
+server/21c741e1058a2f28b6d67e13599fd45c.png
+server/32143d53fed0e4723917b2abb5998727.png
+server/7258ef4ac7e4ba7024db40a719138f96.jpg
+server/c18c5faab847d5463bbfc02ac6792f9a.png
+server/e242ba7a05fa555c28fee5e139e876db.png
+# Build artifact (server/index.html is the production build copy)
+server/index.html
+uploads/
+tmp/
+*.dcm
+*.nii
+*.nrrd
+*.stl
+*.obj
+*.glb
+server/.jwt_secret
+server/ai-provider-config.enc
+logs/
+.env
+*.log
+*.tmp

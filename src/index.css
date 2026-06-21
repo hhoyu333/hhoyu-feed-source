@@ -1,0 +1,187 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Dark mode base ── */
+.dark body {
+  @apply bg-black;
+}
+
+/* ── Custom utilities ── */
+@layer components {
+  .btn-twitter {
+    @apply px-5 py-2 rounded-full font-bold text-sm transition-all active:scale-95;
+  }
+  .btn-twitter-primary {
+    @apply btn-twitter bg-twitter-blue text-white hover:bg-twitter-blueHover disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-twitter-outline {
+    @apply btn-twitter border border-twitter-lightGray text-twitter-black hover:bg-twitter-bg;
+  }
+}
+
+/* ── Skeleton shimmer animation ── */
+@keyframes skeleton-shimmer {
+  0% { opacity: 0.5; }
+  50% { opacity: 1; }
+  100% { opacity: 0.5; }
+}
+.animate-skeleton {
+  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+}
+
+/* ── Smooth scrollbar for Webkit ── */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #c4c4c4;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a0a0a0;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #525252;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #737373;
+}
+
+/* ── Safe area for mobile ── */
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ── Mobile keyboard protection ── */
+@media (max-width: 639px) {
+  /* Prevent iOS zoom on input focus */
+  input, textarea, select {
+    font-size: 16px;
+  }
+
+  /* Hide the bottom tab bar when keyboard is active in messages */
+  body.messages-keyboard-active .mobile-tab-bar {
+    display: none;
+  }
+}
+
+/* ── Smooth height transition for visualViewport resize ── */
+.messages-container {
+  transition: height 0.15s ease-out;
+}
+
+/* ── Input area always anchored to bottom of flex container ── */
+.messages-input-area {
+  @apply border-t border-gray-200 px-3 py-3 bg-white;
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+}
+
+.dark .messages-input-area {
+  @apply border-gray-800 bg-black;
+}
+
+.messages-input-area::before {
+  content: '';
+  position: absolute;
+  inset: -20px 0 100% 0;
+  background: inherit;
+  pointer-events: none;
+}
+
+@media (max-width: 639px) {
+  .messages-input-area {
+    bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  body.messages-keyboard-active .messages-input-area {
+    bottom: 0;
+  }
+}
+
+/* ── dynamic vh fallback for mobile browsers ── */
+.dvh-fallback {
+  height: 100dvh;
+}
+
+/* Article composer and sanitized article display. */
+.article-editor-content p.is-editor-empty:first-child::before {
+  color: #9ca3af;
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.article-editor-content,
+.article-content {
+  font-size: 1rem;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+.article-editor-content > * + *,
+.article-content > * + * {
+  margin-top: 0.9rem;
+}
+
+.article-editor-content h2,
+.article-content h2 {
+  font-size: 1.4rem;
+  font-weight: 700;
+  line-height: 1.35;
+  margin-top: 1.8rem;
+}
+
+.article-editor-content h3,
+.article-content h3 {
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.45;
+  margin-top: 1.4rem;
+}
+
+.article-editor-content ul,
+.article-content ul {
+  list-style: disc;
+  padding-left: 1.5rem;
+}
+
+.article-editor-content ol,
+.article-content ol {
+  list-style: decimal;
+  padding-left: 1.5rem;
+}
+
+.article-editor-content blockquote,
+.article-content blockquote {
+  border-left: 3px solid #93c5fd;
+  color: #6b7280;
+  padding-left: 1rem;
+}
+
+.article-editor-content a,
+.article-content a {
+  color: #3b82f6;
+  text-decoration: underline;
+}
+
+.article-editor-content img,
+.article-content img {
+  border-radius: 0.75rem;
+  display: block;
+  height: auto;
+  margin: 1.25rem auto;
+  max-width: 100%;
+}
+
+.dark .article-content blockquote,
+.dark .article-editor-content blockquote {
+  color: #9ca3af;
+}
