@@ -19,6 +19,30 @@ import {
   type RoiBox,
   type RoiBoxInput,
 } from '../../imaging/roi/roi-transparency'
+
+// Apply ROI clipping to both volume mapper and nerve canal tube mappers
+function applyRoiWithCanals(state: any, box: RoiBoxInput, opacity = 0.08) {
+  const planes = applyRoiTransparency(state.mapper, box, opacity)
+  if (state.canalTubes) {
+    Object.values(state.canalTubes).forEach((tube: any) => {
+      tube.mapper?.removeAllClippingPlanes?.()
+      planes.forEach((plane: any) => tube.mapper?.addClippingPlane?.(plane))
+    })
+  }
+  // Sync canal visibility: cutting active → show canals
+  if ((window as any).__syncCanal) (window as any).__syncCanal()
+  return planes
+}
+function clearRoiWithCanals(state: any) {
+  clearRoiTransparency(state.mapper)
+  if (state.canalTubes) {
+    Object.values(state.canalTubes).forEach((tube: any) => {
+      tube.mapper?.removeAllClippingPlanes?.()
+    })
+  }
+  // Sync canal visibility: cutting inactive → hide canals
+  if ((window as any).__syncCanal) (window as any).__syncCanal()
+}
 import {
   clientToVtkDisplay,
   createRoiEditVtkResources,
@@ -658,6 +682,13 @@ function applyBoxClipping(state: any, bounds: WorldBounds) {
   deleteFocusPlanes(state.focusPlanes)
   state.focusPlanes = createBoxClippingPlanes(bounds)
   state.focusPlanes.forEach((plane: any) => state.mapper.addClippingPlane(plane))
+  // Also clip nerve canal tubes so they stay inside the bone
+  if (state.canalTubes) {
+    Object.values(state.canalTubes).forEach((tube: any) => {
+      tube.mapper?.removeAllClippingPlanes?.()
+      state.focusPlanes.forEach((plane: any) => tube.mapper?.addClippingPlane?.(plane))
+    })
+  }
   state.clipAttached = false
   state.focusBounds = bounds
 }
@@ -668,6 +699,12 @@ function clearBoxClipping(state: any) {
   state.focusPlanes = []
   state.focusBounds = null
   state.clipAttached = false
+  // Clear canal tube clipping as well
+  if (state.canalTubes) {
+    Object.values(state.canalTubes).forEach((tube: any) => {
+      tube.mapper?.removeAllClippingPlanes?.()
+    })
+  }
 }
 
 function focusCameraOnBounds(renderer: any, bounds: WorldBounds) {
@@ -949,6 +986,24 @@ function VtkJsBoneWindowViewerInner({
     ghostBoneEnabledRef.current
     && (depthRef.current > 0 || focusModeRef.current !== 'none' || roiEnabledRef.current)
   ), [])
+
+  const syncCanalVisibility = useCallback(() => {
+    const state = vtkRef.current
+    if (!state?.canalTubes) return
+    const cutting = depthRef.current > 0 || focusModeRef.current !== 'none' || roiEnabledRef.current
+    const tubeData = pendingCanalsRef.current
+    const leftVis = tubeData?.left?.visible !== false
+    const rightVis = tubeData?.right?.visible !== false
+    ;(['left', 'right'] as const).forEach(side => {
+      state.canalTubes[side].actor.setVisibility(cutting && (side === 'left' ? leftVis : rightVis))
+    })
+  }, [])
+  ;(window as any).__syncCanal = syncCanalVisibility
+
+  // Sync canal visibility when depth, focus, or ROI changes
+  useEffect(() => {
+    syncCanalVisibility()
+  }, [depth, focusMode, roiEnabledRef.current])
 
   const syncGhostVisibility = useCallback((state: any, forceVisible?: boolean) => {
     if (!state?.ghostActor) return

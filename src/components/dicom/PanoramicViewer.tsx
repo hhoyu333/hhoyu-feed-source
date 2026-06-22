@@ -233,15 +233,32 @@ function scoreArchPosition(
 function findBestArchOffset(
   slice: NativeSlice,
   controls: Point3D[],
-  series: Series
-): { dx: number; dy: number } | null {
+  series: Series,
+  defaultOffset?: { dx: number; dy: number; angle?: number; scale?: number } | null,
+): { dx: number; dy: number; angle: number; scale: number } | null {
   const { origin, spacing } = geometry(series)
-  // Search window: ±80 voxels step 8, ±15° rotation, ±20% scaling
-  let bestScore = 0, bestDx = 0, bestDy = 0, bestAngle = 0, bestScale = 1
+  // Start from default offset (user calibration) if available, else zero
+  let bestDx = defaultOffset?.dx ?? 0
+  let bestDy = defaultOffset?.dy ?? 0
+  let bestAngle = defaultOffset?.angle ?? 0
+  let bestScale = defaultOffset?.scale ?? 1
+  let bestScore = 0
   // Get center of controls for rotation/scaling pivot
   let pivotCx = 0, pivotCy = 0
   for (const c of controls) { pivotCx += c.x; pivotCy += c.y }
   pivotCx /= controls.length; pivotCy /= controls.length
+
+  // Score the default offset first
+  if (defaultOffset) {
+    const rad = bestAngle * Math.PI / 180
+    const cosA = Math.cos(rad), sinA = Math.sin(rad)
+    const shifted = controls.map(c => {
+      const rx = (c.x - pivotCx) * cosA * bestScale - (c.y - pivotCy) * sinA * bestScale + pivotCx + bestDx
+      const ry = (c.x - pivotCx) * sinA * bestScale + (c.y - pivotCy) * cosA * bestScale + pivotCy + bestDy
+      return { ...c, x: rx, y: ry }
+    })
+    bestScore = scoreArchPosition(slice, shifted, series)
+  }
   
   // Phase 1: coarse search ±80 @ step 8, ±25° rotation, ±50% scale
   for (let angle = -25; angle <= 25; angle += 5) {
@@ -986,6 +1003,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
   const crossPreviewCanvasRefs = useRef<Array<HTMLCanvasElement | null>>([])
   const draggingRef = useRef<number | null>(null)
   const axialLocatorDraggingRef = useRef(false)
+  const axialRotateRef = useRef(false)
   const cprLocatorDraggingRef = useRef<CprDragMode>(null)
   const angleDragStartRef = useRef({ startAngle: 0, startX: 0 })
   const rotatedLineEndpointsRef = useRef({ topX: 0, topY: 0, botX: 0, botY: 0 })
@@ -1346,15 +1364,26 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
         : Math.round(sliceCount / 2)
       setAxialIndex(Math.max(0, Math.min(maxAxialIndex, saved?.axialIndex ?? initialZ)))
       console.log('[DEBUG] arch info:', JSON.stringify({ proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted }))
-      // 骨密度辅助定位：无已保存方案时，用模板匹配精修牙弓位置
-      if (!saved && api) {
+      ;(window as any).__archInfo = { proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted }
+      // 骨密度辅助定位：有 saved 时以保存方案为初始值，但仍运行精修
+      if (api) {
         try {
           console.log('[DEBUG] Starting bone density centering, initialZ=', initialZ, 'controls count=', restoredControls.length)
           const slice = await api.getSlice(series.nativeHandleId!, 'axial', initialZ)
           console.log('[DEBUG] getSlice result:', slice ? `w=${slice.width} h=${slice.height}` : 'null')
           if (!disposed && slice?.width && slice?.height) {
-            const offset = findBestArchOffset(slice, restoredControls, series)
+            const defaultCalibration = (() => {
+              try { const v = JSON.parse(localStorage.getItem('hhoyu_arch_calibration') || 'null'); return v?.dx ? v : null } catch { return null }
+            })() || { dx: -1.5, dy: -26, angle: -1, scale: 0.66 }
+            const offset = findBestArchOffset(slice, restoredControls, series, defaultCalibration)
+            ;(window as any).__archOffset = offset
             console.log('[DEBUG] findBestArchOffset result:', JSON.stringify(offset))
+            ;(window as any).saveArchCalibration = () => {
+              if (offset) {
+                localStorage.setItem('hhoyu_arch_calibration', JSON.stringify(offset))
+                console.log('[Arch Calibration] Saved:', offset)
+              }
+            }
             if (offset && (Math.abs(offset.dx) > 0.5 || Math.abs(offset.dy) > 0.5 || (offset.scale !== undefined && Math.abs(offset.scale - 1) > 0.02) || Math.abs(offset.angle || 0) > 1)) {
               const rad = (offset.angle || 0) * Math.PI / 180
               const cosA = Math.cos(rad), sinA = Math.sin(rad)
@@ -1668,19 +1697,76 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
     })
     if (selectedPoint) {
       const voxel = patientToVoxel(selectedPoint, series)
-      ctx.strokeStyle = '#ef4444'
+      const spacing = geometry(series).spacing
+      const mmPerPx = Math.min(...spacing.slice(0, 2))
+      const voxPerMm = 1 / mmPerPx
+      // Arch tangent direction (2D projection onto axial plane)
+      const prevIdx = Math.max(0, selectedIndex - 1)
+      const nextIdx = Math.min(curve.length - 1, selectedIndex + 1)
+      const prevPt = curve[prevIdx]; const nextPt = curve[nextIdx]
+      const tv = patientToVoxel({ x: nextPt.x, y: nextPt.y, z: selectedPoint.z }, series)
+      const pv = patientToVoxel({ x: prevPt.x, y: prevPt.y, z: selectedPoint.z }, series)
+      const tx = tv.x - pv.x; const ty = tv.y - pv.y
+      const tLen = Math.hypot(tx, ty) || 1
+      const archDir = { x: tx / tLen, y: ty / tLen }
+      // Perpendicular = sagittal direction
+      const perpDir = { x: -archDir.y, y: archDir.x }
+      // Apply rotation from crossSectionLineAngleDeg
+      const angleRad = crossSectionLineAngleDeg * Math.PI / 180
+      const cosA = Math.cos(angleRad); const sinA = Math.sin(angleRad)
+      const csDir = {
+        x: perpDir.x * cosA - archDir.x * sinA,
+        y: perpDir.y * cosA - archDir.y * sinA,
+      }
+      const sagDir = { x: -csDir.y, y: csDir.x }
+      // Lengths in voxels
+      const halfCs = crossSectionSizeMm * 0.5 * voxPerMm
+      const halfSag = crossSectionSizeMm * 0.3 * voxPerMm
+      // ── FOV rectangle (dashed) ──
+      ctx.strokeStyle = 'rgba(239,68,68,0.35)'
       ctx.lineWidth = 1
+      ctx.setLineDash([4, 4])
+      const fovW = halfCs; const fovH = halfSag
+      const corners = [
+        { x: voxel.x + sagDir.x * fovH + csDir.x * fovW, y: voxel.y + sagDir.y * fovH + csDir.y * fovW },
+        { x: voxel.x + sagDir.x * fovH - csDir.x * fovW, y: voxel.y + sagDir.y * fovH - csDir.y * fovW },
+        { x: voxel.x - sagDir.x * fovH - csDir.x * fovW, y: voxel.y - sagDir.y * fovH - csDir.y * fovW },
+        { x: voxel.x - sagDir.x * fovH + csDir.x * fovW, y: voxel.y - sagDir.y * fovH + csDir.y * fovW },
+      ]
+      ctx.beginPath(); ctx.moveTo(corners[0].x, corners[0].y)
+      for (let i = 1; i <= 4; i++) ctx.lineTo(corners[i % 4].x, corners[i % 4].y)
+      ctx.closePath(); ctx.stroke(); ctx.setLineDash([])
+      // ── Cross-section line (solid red, cross arch direction) ──
+      ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2
       ctx.beginPath()
-      ctx.moveTo(voxel.x, 0)
-      ctx.lineTo(voxel.x, canvas.height)
-      ctx.moveTo(0, voxel.y)
-      ctx.lineTo(canvas.width, voxel.y)
+      ctx.moveTo(voxel.x - csDir.x * halfCs, voxel.y - csDir.y * halfCs)
+      ctx.lineTo(voxel.x + csDir.x * halfCs, voxel.y + csDir.y * halfCs)
       ctx.stroke()
+      // ── Sagittal line (thinner, along arch) ──
+      ctx.strokeStyle = 'rgba(239,68,68,0.5)'; ctx.lineWidth = 1
       ctx.beginPath()
-      ctx.strokeStyle = '#ef4444'
-      ctx.lineWidth = 3
-      ctx.arc(voxel.x, voxel.y, 10, 0, Math.PI * 2)
+      ctx.moveTo(voxel.x - sagDir.x * halfSag, voxel.y - sagDir.y * halfSag)
+      ctx.lineTo(voxel.x + sagDir.x * halfSag, voxel.y + sagDir.y * halfSag)
       ctx.stroke()
+      // ── Endpoint handles ──
+      ctx.fillStyle = '#ef4444'
+      ;[
+        { x: voxel.x - csDir.x * halfCs, y: voxel.y - csDir.y * halfCs },
+        { x: voxel.x + csDir.x * halfCs, y: voxel.y + csDir.y * halfCs },
+        { x: voxel.x - sagDir.x * halfSag, y: voxel.y - sagDir.y * halfSag },
+        { x: voxel.x + sagDir.x * halfSag, y: voxel.y + sagDir.y * halfSag },
+      ].forEach(ep => {
+        ctx.beginPath(); ctx.arc(ep.x, ep.y, 4, 0, Math.PI * 2); ctx.fill()
+      })
+      // ── Center crosshair circle ──
+      ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2
+      ctx.beginPath(); ctx.arc(voxel.x, voxel.y, 6, 0, Math.PI * 2); ctx.stroke()
+      // ── Angle label ──
+      if (Math.abs(crossSectionLineAngleDeg) > 0.5) {
+        ctx.fillStyle = 'rgba(239,68,68,0.7)'
+        ctx.font = '11px monospace'
+        ctx.fillText(`θ = ${crossSectionLineAngleDeg.toFixed(1)}°`, voxel.x + 14, voxel.y - 8)
+      }
     }
     ;(['left', 'right'] as const).forEach(side => {
       if (!canals[side].visible) return
@@ -1777,6 +1863,12 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
       ctx.lineTo(endpoints[3].x, endpoints[3].y)
       ctx.stroke()
       ctx.setLineDash([])
+      // ── Angle display ──
+      if (Math.abs(crossSectionLineAngleDeg) > 0.5) {
+        ctx.fillStyle = 'rgba(239,68,68,0.8)'
+        ctx.font = '12px monospace'
+        ctx.fillText(`θ = ${crossSectionLineAngleDeg.toFixed(1)}°`, 10, 20)
+      }
       if (cprCoordDebugEnabled()) {
         ctx.beginPath()
         ctx.fillStyle = '#22c55e'
@@ -2055,6 +2147,31 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
     }
     if (selectedPoint) {
       const voxel = patientToVoxel(selectedPoint, series)
+      // Check rotation handle proximity
+      const spacing = geometry(series).spacing
+      const voxPerMm = 1 / Math.min(...spacing.slice(0, 2))
+      const halfCs = crossSectionSizeMm * 0.5 * voxPerMm
+      const angleRad = crossSectionLineAngleDeg * Math.PI / 180
+      const cosA = Math.cos(angleRad); const sinA = Math.sin(angleRad)
+      const prevIdx = Math.max(0, selectedIndex - 1)
+      const nextIdx = Math.min(curve.length - 1, selectedIndex + 1)
+      const tv = patientToVoxel({ x: curve[nextIdx].x, y: curve[nextIdx].y, z: selectedPoint.z }, series)
+      const pv = patientToVoxel({ x: curve[prevIdx].x, y: curve[prevIdx].y, z: selectedPoint.z }, series)
+      const tLen = Math.hypot(tv.x - pv.x, tv.y - pv.y) || 1
+      const archDir = { x: (tv.x - pv.x) / tLen, y: (tv.y - pv.y) / tLen }
+      const perpDir = { x: -archDir.y, y: archDir.x }
+      const csDir = { x: perpDir.x * cosA - archDir.x * sinA, y: perpDir.y * cosA - archDir.y * sinA }
+      const hTol = canvasHitTolerance(event.currentTarget, 14)
+      const ep1 = { x: voxel.x - csDir.x * halfCs, y: voxel.y - csDir.y * halfCs }
+      const ep2 = { x: voxel.x + csDir.x * halfCs, y: voxel.y + csDir.y * halfCs }
+      if ((Math.abs(point.x - ep1.x) <= hTol.x && Math.abs(point.y - ep1.y) <= hTol.y) ||
+          (Math.abs(point.x - ep2.x) <= hTol.x && Math.abs(point.y - ep2.y) <= hTol.y)) {
+        angleDragStartRef.current = { startAngle: crossSectionLineAngleDeg, startX: point.x, startY: point.y }
+        axialRotateRef.current = true
+        setAxialCursor('grabbing')
+        event.currentTarget.setPointerCapture(event.pointerId)
+        return
+      }
       const tolerance = canvasHitTolerance(event.currentTarget, CROSSHAIR_HIT_TOLERANCE_CSS_PX)
       if (Math.abs(point.x - voxel.x) <= tolerance.x || Math.abs(point.y - voxel.y) <= tolerance.y) {
         axialLocatorDraggingRef.current = true
@@ -2066,6 +2183,11 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
 
   const onAxialPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const point = canvasPoint(event)
+    if (axialRotateRef.current) {
+      const deltaDeg = (point.x - angleDragStartRef.current.startX) * 0.3
+      setCrossSectionLineAngleDeg(angleDragStartRef.current.startAngle + deltaDeg)
+      return
+    }
     if (axialLocatorDraggingRef.current) {
       selectCurvePoint(point)
       return
@@ -2093,7 +2215,12 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
   const onAxialPointerUp = () => {
     draggingRef.current = null
     axialLocatorDraggingRef.current = false
+    axialRotateRef.current = false
     setAxialCursor('default')
+  }
+
+  const handleAxialDoubleClick = () => {
+    setCrossSectionLineAngleDeg(0)
   }
 
   const undoControls = () => {
@@ -2457,7 +2584,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
         <section className="min-h-0 min-w-0 bg-black flex flex-col">
           <h3 className="px-3 py-1.5 text-xs text-gray-300 border-b border-gray-800">轴位定位</h3>
           <div className="flex-1 overflow-auto flex items-center justify-center">
-            <canvas ref={axialCanvasRef} onWheel={onAxialWheel} onPointerDown={onAxialPointerDown} onPointerMove={onAxialPointerMove} onPointerUp={onAxialPointerUp} onPointerCancel={onAxialPointerUp} onPointerLeave={onAxialPointerUp} className={`block max-w-full max-h-full touch-none ${axialCursor === 'grabbing' ? 'cursor-grabbing' : axialCursor === 'grab' ? 'cursor-grab' : 'cursor-default'}`} />
+            <canvas ref={axialCanvasRef} onWheel={onAxialWheel} onPointerDown={onAxialPointerDown} onPointerMove={onAxialPointerMove} onPointerUp={onAxialPointerUp} onPointerCancel={onAxialPointerUp} onPointerLeave={onAxialPointerUp} onDoubleClick={handleAxialDoubleClick} className={`block max-w-full max-h-full touch-none ${axialCursor === 'grabbing' ? 'cursor-grabbing' : axialCursor === 'grab' ? 'cursor-grab' : 'cursor-default'}`} />
           </div>
           <div className="flex items-center gap-2 border-t border-gray-800 px-3 py-2 text-xs text-gray-400">
             <span>轴位层</span>
@@ -2573,7 +2700,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
               <span className="absolute left-2 top-2 z-10 rounded bg-red-950/80 px-1.5 py-0.5 text-[10px] text-red-100">当前 · 可操作</span>
               <div className="relative grid max-h-full max-w-full place-items-center">
                 <canvas ref={crossCanvasRef} className="col-start-1 row-start-1 block max-h-full max-w-full" />
-                <canvas ref={crossOverlayCanvasRef} onWheel={onCrossWheel} onPointerDown={onCrossPointerDown} onDoubleClick={finishNervePointMode} onPointerMove={onCrossPointerMove} onPointerUp={onCrossPointerUp} onPointerCancel={onCrossPointerUp} onPointerLeave={onCrossPointerUp} className={`col-start-1 row-start-1 block max-h-full max-w-full touch-none ${crossCursor === 'grabbing' ? 'cursor-grabbing' : crossCursor === 'grab' ? 'cursor-grab' : 'cursor-default'}`} />
+                <canvas ref={crossOverlayCanvasRef} onWheel={onCrossWheel} onPointerDown={onCrossPointerDown} onDoubleClick={e => { if (nervePointMode) finishNervePointMode(); else setCrossSectionLineAngleDeg(0) }} onPointerMove={onCrossPointerMove} onPointerUp={onCrossPointerUp} onPointerCancel={onCrossPointerUp} onPointerLeave={onCrossPointerUp} className={`col-start-1 row-start-1 block max-h-full max-w-full touch-none ${crossCursor === 'grabbing' ? 'cursor-grabbing' : crossCursor === 'grab' ? 'cursor-grab' : 'cursor-default'}`} />
               </div>
             </div>
             <div className="relative min-w-0 bg-black flex items-center justify-center overflow-hidden">
