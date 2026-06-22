@@ -191,10 +191,10 @@ export function createRoiEditVtkResources(renderer: any): RoiEditVtkResources {
     const dir = handleDirection(id)
     const arrow = vtkArrowSource.newInstance({
       tipResolution: 10,
-      tipRadius: 0.35,
-      tipLength: 0.4,
+      tipRadius: 0.55,
+      tipLength: 0.6,
       shaftResolution: 6,
-      shaftRadius: 0.08,
+      shaftRadius: 0.14,
       direction: dir,
     })
     const mapper = vtkMapper.newInstance()
@@ -253,8 +253,8 @@ export function updateRoiEditVtkResources(resources: RoiEditVtkResources, box: R
   resources.box.actor.setVisibility(visible)
 
   // Arrow handle size scales with box
-  const arrowScale = Math.max(1.5, Math.min(4, Math.min(...box.halfSizeWorld) * 0.4))
-  const centerRadius = Math.max(0.5, Math.min(1.5, Math.min(...box.halfSizeWorld) * 0.1))
+  const arrowScale = Math.max(2.5, Math.min(6, Math.min(...box.halfSizeWorld) * 0.6))
+  const centerRadius = Math.max(0.5, Math.min(1.5, Math.min(...box.halfSizeWorld) * 0.12))
 
   resources.handles.forEach(handle => {
     if (handle.id === 'center') {
@@ -264,9 +264,9 @@ export function updateRoiEditVtkResources(resources: RoiEditVtkResources, box: R
     } else {
       // Arrow handles: scale the arrow size
       handle.source.set({
-        tipRadius: 0.35 * (arrowScale / 2.5),
-        tipLength: 0.4 * (arrowScale / 2.5),
-        shaftRadius: 0.08 * (arrowScale / 2.5),
+        tipRadius: 0.55 * (arrowScale / 2.5),
+        tipLength: 0.6 * (arrowScale / 2.5),
+        shaftRadius: 0.14 * (arrowScale / 2.5),
       })
       handle.actor.setPosition(...roiHandleWorldPosition(box, handle.id))
       handle.actor.setVisibility(visible)

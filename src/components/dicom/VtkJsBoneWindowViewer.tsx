@@ -3143,16 +3143,16 @@ function VtkJsBoneWindowViewerInner({
         // Auto-focus camera on ROI center
         if (autoFocus && state.renderer) {
           const cam = state.renderer.getActiveCamera?.()
-          const renderData = state.imagingVolume?.renderData
-          if (cam && renderData) {
-            const diagonal = getImageDiagonal(renderData) || 200
-            const [cx, cy, cz] = box.centerWorld
-            cam.setFocalPoint(cx, cy, cz)
-            const dist = Math.max(...box.halfSizeWorld) * 3
-            cam.setPosition(cx + dist * 0.5, cy + dist * 0.3, cz + dist)
-            cam.setViewUp(0, 0, 1)
-            state.renderer.resetCameraClippingRange()
-          }
+          if (!cam) return
+          const cx = box.centerWorld[0]
+          const cy = box.centerWorld[1]
+          const cz = box.centerWorld[2]
+          cam.setFocalPoint(cx, cy, cz)
+          const dist = Math.max(...box.halfSizeWorld) * 3
+          // 正面视角：沿 +Y 方向看 ROI 中心
+          cam.setPosition(cx, cy + dist, cz)
+          cam.setViewUp(0, 0, 1)
+          state.renderer.resetCameraClippingRange()
         }
         scheduleRender('roi-apply')
       } else {
