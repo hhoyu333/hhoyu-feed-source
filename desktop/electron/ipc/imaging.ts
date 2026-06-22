@@ -1160,7 +1160,9 @@ export function registerImagingHandlers(): void {
     const cropMarginVoxel = Math.max(0, Math.min(30, Math.round(Number(options?.cropMarginVoxel) || 0)))
     const keepLargestComponents = Math.max(0, Math.min(20, Math.round(Number(options?.keepLargestComponents) || 0)))
     const minComponentVoxelCount = Math.max(0, Math.round(Number(options?.minComponentVoxelCount) || 0))
-    return serialImagingWorker.enqueue('extractAutoBoneMesh', [handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount])
+    const parsedMetalThreshold = Number(options?.metalThreshold)
+    const metalThreshold = Number.isFinite(parsedMetalThreshold) ? parsedMetalThreshold : null
+    return serialImagingWorker.enqueue('extractAutoBoneMesh', [handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold])
   })
 
   console.log('[ImagingCore] All IPC handlers registered')

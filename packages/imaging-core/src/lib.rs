@@ -115,6 +115,8 @@ pub struct MeshRefineNapiResult {
     pub points: napi::bindgen_prelude::Buffer,
     pub polys: Vec<i32>,
     pub metrics: serde_json::Value,
+    pub metal_points: Option<napi::bindgen_prelude::Buffer>,
+    pub metal_polys: Option<Vec<i32>>,
 }
 
 /// Native C++ VTK mesh refinement: CleanPolyData + FillHoles + Normals.
@@ -151,6 +153,8 @@ pub fn native_refine_mesh_polydata(
         points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
         polys: result.polys,
         metrics: result.metrics,
+        metal_points: None,
+        metal_polys: None,
     }
 }
 
@@ -182,6 +186,8 @@ pub fn native_extract_labelmap_mesh(
         points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
         polys: result.polys,
         metrics: result.metrics,
+        metal_points: None,
+        metal_polys: None,
     })
 }
 
@@ -195,14 +201,14 @@ pub fn native_extract_auto_bone_mesh(
     crop_margin_voxel: Option<i32>,
     keep_largest_components: Option<i32>,
     min_component_voxel_count: Option<i32>,
+    metal_threshold: Option<f64>,
 ) -> napi::Result<MeshRefineNapiResult> {
     let volume = volume::get_volume(&handle_id)?;
     if volume.data.is_empty() {
         return Err(napi::Error::from_reason("volume is empty"));
     }
 
-    // Device intensity scales differ. Estimate from robust volume quantiles
-    // unless the caller explicitly supplies a calibrated threshold.
+    let effective_metal_threshold = metal_threshold.filter(|v| v.is_finite()).unwrap_or(2500.0);
     let effective_threshold = threshold.filter(|value| value.is_finite()).unwrap_or_else(|| {
         let step = (volume.data.len() / 500_000).max(1);
         let mut sample: Vec<i16> = volume.data.iter().step_by(step).copied().collect();
@@ -213,68 +219,80 @@ pub fn native_extract_auto_bone_mesh(
         let p95 = at(0.95);
         (p50 + 0.45 * (p95 - p50)).max(p20)
     });
-    let labels: Vec<u8> = volume.data.iter()
-        .map(|&value| if value as f64 >= effective_threshold { 1 } else { 0 })
+
+    // ── Channel 1: Bone labels (threshold .. metal_threshold) ──
+    let bone_labels: Vec<u8> = volume.data.iter()
+        .map(|&value| {
+            let v = value as f64;
+            if v >= effective_threshold && v < effective_metal_threshold { 1 } else { 0 }
+        })
         .collect();
-    let foreground = labels.iter().filter(|&&value| value == 1).count();
-    if foreground == 0 {
-        return Err(napi::Error::from_reason("automatic bone labelmap is empty"));
-    }
+    println!("[Mesh Extraction] bone threshold={} metal_exclusion={} foreground={}",
+        effective_threshold, effective_metal_threshold,
+        bone_labels.iter().filter(|&&v| v == 1).count());
 
-    // ── Border cropping ──
-    let crop = (crop_margin_voxel.unwrap_or(0)).max(0) as usize;
+    // ── Channel 2: Metal labels (>= metal_threshold) ──
+    let metal_labels: Vec<u8> = volume.data.iter()
+        .map(|&value| if (value as f64) >= effective_metal_threshold { 1 } else { 0 })
+        .collect();
+    let metal_foreground = metal_labels.iter().filter(|&&v| v == 1).count();
+    println!("[Mesh Extraction] metal threshold={} foreground={}",
+        effective_metal_threshold, metal_foreground);
+
     let (dx, dy, dz) = (volume.dims.0 as usize, volume.dims.1 as usize, volume.dims.2 as usize);
-    let cropped: Vec<u8> = if crop > 0 {
-        labels.iter().enumerate().map(|(i, &v)| {
-            let x = i % dx;
-            let y = (i / dx) % dy;
-            let z = i / (dx * dy);
-            if x < crop || x >= dx.saturating_sub(crop)
-                || y < crop || y >= dy.saturating_sub(crop)
-                || z < crop || z >= dz.saturating_sub(crop)
-            { 0 } else { v }
-        }).collect()
-    } else {
-        labels
+    let crop = (crop_margin_voxel.unwrap_or(0)).max(0) as usize;
+
+    // Helper: crop + CC filter
+    let filter_channel = |labels: &[u8], crop_override: Option<i32>, keep_override: Option<i32>, min_override: Option<i32>, channel_name: &str| -> napi::Result<Vec<u8>> {
+        let c = crop_override.unwrap_or(crop as i32).max(0) as usize;
+        let cropped: Vec<u8> = if c > 0 {
+            labels.iter().enumerate().map(|(i, &v)| {
+                let x = i % dx;
+                let y = (i / dx) % dy;
+                let z = i / (dx * dy);
+                if x < c || x >= dx.saturating_sub(c)
+                    || y < c || y >= dy.saturating_sub(c)
+                    || z < c || z >= dz.saturating_sub(c)
+                { 0 } else { v }
+            }).collect()
+        } else { labels.to_vec() };
+
+        let keep_n = keep_override.unwrap_or(0).max(0) as usize;
+        let min_vox = min_override.unwrap_or(0).max(0) as usize;
+        if keep_n > 0 || min_vox > 0 {
+            let components = mesh_export::connected_components_3d(&cropped, dx, dy, dz);
+            let mut sorted: Vec<(usize, usize)> = components.iter()
+                .enumerate().filter(|(_, &count)| count >= min_vox)
+                .map(|(idx, &count)| (idx, count))
+                .collect();
+            sorted.sort_by(|a, b| b.1.cmp(&a.1));
+            let keep_ids: std::collections::HashSet<usize> = sorted.iter()
+                .take(if keep_n > 0 { keep_n } else { sorted.len() })
+                .map(|(idx, _)| *idx)
+                .collect();
+            let component_map = mesh_export::compute_component_map(&cropped, dx, dy, dz, &components);
+            let total_before = components.len();
+            let kept = keep_ids.len();
+            let removed = total_before.saturating_sub(kept);
+            println!("[Mesh Extraction] {} components total={} kept={} removed={}", channel_name, total_before, kept, removed);
+            Ok(cropped.iter().enumerate().map(|(i, &v)| {
+                if v == 0 { 0 } else {
+                    if keep_ids.contains(&component_map[i]) { 1 } else { 0 }
+                }
+            }).collect())
+        } else {
+            Ok(cropped)
+        }
     };
 
-    // ── Connected component filtering ──
-    let keep_n = keep_largest_components.unwrap_or(0).max(0) as usize;
-    let min_vox = min_component_voxel_count.unwrap_or(0).max(0) as usize;
-    let filtered = if keep_n > 0 || min_vox > 0 {
-        let components = mesh_export::connected_components_3d(&cropped, dx, dy, dz);
-        // Sort components by size descending
-        let mut sorted: Vec<(usize, usize)> = components.iter()
-            .enumerate().filter(|(_, &count)| count >= min_vox)
-            .map(|(idx, &count)| (idx, count))
-            .collect();
-        sorted.sort_by(|a, b| b.1.cmp(&a.1));
-        let keep_ids: std::collections::HashSet<usize> = sorted.iter()
-            .take(if keep_n > 0 { keep_n } else { sorted.len() })
-            .map(|(idx, _)| *idx)
-            .collect();
-        let component_map = mesh_export::compute_component_map(&cropped, dx, dy, dz, &components);
-        let total_before = components.len();
-        let kept = keep_ids.len();
-        let removed = total_before.saturating_sub(kept);
-        println!("[Mesh Extraction] components total={} kept={} removed={}", total_before, kept, removed);
-        cropped.iter().enumerate().map(|(i, &v)| {
-            if v == 0 { 0 } else {
-                let comp = component_map[i];
-                if keep_ids.contains(&comp) { 1 } else { 0 }
-            }
-        }).collect()
-    } else {
-        cropped
-    };
-
-    let foreground_after = filtered.iter().filter(|&&v| v == 1).count();
-    if foreground_after == 0 {
-        return Err(napi::Error::from_reason("bone labelmap empty after cleanup (threshold too high or crop too large)"));
+    let bone_filtered = filter_channel(&bone_labels, None, keep_largest_components, min_component_voxel_count, "bone")?;
+    if bone_filtered.iter().filter(|&&v| v == 1).count() == 0 {
+        return Err(napi::Error::from_reason("bone labelmap empty after cleanup"));
     }
 
-    let mut result = mesh_export::extract_labelmap_mesh_ffi(
-        &filtered,
+    // ── Bone mesh ──
+    let mut bone_result = mesh_export::extract_labelmap_mesh_ffi(
+        &bone_filtered,
         [dx as i32, dy as i32, dz as i32],
         [volume.spacing.0, volume.spacing.1, volume.spacing.2],
         volume.origin,
@@ -282,21 +300,55 @@ pub fn native_extract_auto_bone_mesh(
         1,
         smoothing_iterations.unwrap_or(20),
     )?;
-    result.metrics["source"] = serde_json::json!("transient-auto-labelmap-native-vtk");
-    result.metrics["threshold"] = serde_json::json!(effective_threshold);
-    result.metrics["cropMarginVoxel"] = serde_json::json!(crop);
-    result.metrics["componentsKept"] = serde_json::json!(keep_n);
-    result.metrics["minComponentVoxelCount"] = serde_json::json!(min_vox);
-    result.metrics["threshold"] = serde_json::json!(effective_threshold);
-    result.metrics["foregroundVoxels"] = serde_json::json!(foreground);
-    let bytes = unsafe {
-        std::slice::from_raw_parts(result.points.as_ptr() as *const u8, result.points.len() * 4)
+    bone_result.metrics["source"] = serde_json::json!("transient-auto-labelmap-native-vtk-bone");
+    bone_result.metrics["threshold"] = serde_json::json!(effective_threshold);
+    bone_result.metrics["metalExclusionThreshold"] = serde_json::json!(effective_metal_threshold);
+    bone_result.metrics["cropMarginVoxel"] = serde_json::json!(crop);
+
+    let bone_bytes = unsafe {
+        std::slice::from_raw_parts(bone_result.points.as_ptr() as *const u8, bone_result.points.len() * 4)
     };
+
+    // ── Metal mesh (if any metal voxels) ──
+    let (metal_points_buf, metal_polys) = if metal_foreground > 0 {
+        let metal_filtered = filter_channel(&metal_labels, Some(2), Some(16), Some(50), "metal")?;
+        if metal_filtered.iter().filter(|&&v| v == 1).count() > 0 {
+            match mesh_export::extract_labelmap_mesh_ffi(
+                &metal_filtered,
+                [dx as i32, dy as i32, dz as i32],
+                [volume.spacing.0, volume.spacing.1, volume.spacing.2],
+                volume.origin,
+                volume.direction,
+                1,
+                smoothing_iterations.unwrap_or(20).min(5),
+            ) {
+                Ok(metal_result) => {
+                    let metal_bytes = unsafe {
+                        std::slice::from_raw_parts(metal_result.points.as_ptr() as *const u8, metal_result.points.len() * 4)
+                    };
+                    println!("[Mesh Extraction] metal mesh: {} points, {} polys",
+                        metal_result.points.len() / 3, metal_result.polys.len() / 3);
+                    (Some(napi::bindgen_prelude::Buffer::from(metal_bytes.to_vec())), Some(metal_result.polys))
+                }
+                Err(e) => {
+                    println!("[Mesh Extraction] metal mesh failed: {}", e);
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
     Ok(MeshRefineNapiResult {
-        ok: result.ok,
-        points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
-        polys: result.polys,
-        metrics: result.metrics,
+        ok: bone_result.ok,
+        points: napi::bindgen_prelude::Buffer::from(bone_bytes.to_vec()),
+        polys: bone_result.polys,
+        metrics: bone_result.metrics,
+        metal_points: metal_points_buf,
+        metal_polys: metal_polys,
     })
 }
 

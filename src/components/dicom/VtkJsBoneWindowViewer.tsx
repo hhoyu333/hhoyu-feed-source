@@ -65,6 +65,31 @@ import { updateClinicalState, getClinicalState } from '../../imaging/state/clini
 import { createMeshHook, type MeshHookApi } from '../../imaging/mesh/MeshExtractionHook'
 import { createMeshActorFromNative, type MeshActorResult } from '../../imaging/mesh/vtk/VtkJsMeshActorFactory'
 import { createMeshLifecycle, type MeshLifecycleHandle } from '../../imaging/mesh/MeshLifecycleManager'
+
+// ── Mesh Layer System ──
+type MeshLayerKind = 'bone' | 'metal' | 'nerveCanal' | 'roi' | 'toothRoot' | 'annotation'
+
+type MeshLayerState = {
+  kind: MeshLayerKind
+  actorRef: React.MutableRefObject<MeshActorResult | null>
+  visible: boolean
+  setVisible: (v: boolean) => void
+  opacity: number
+  triangleCount: number
+  label: string
+}
+
+function createLayerRefs(): Record<MeshLayerKind, MeshLayerState> {
+  const makeActorRef = () => ({ current: null as MeshActorResult | null })
+  return {
+    bone: { kind: 'bone', actorRef: makeActorRef(), visible: true, setVisible: () => {}, opacity: 0.90, triangleCount: 0, label: '骨面' },
+    metal: { kind: 'metal', actorRef: makeActorRef(), visible: true, setVisible: () => {}, opacity: 1.0, triangleCount: 0, label: '植体/金属' },
+    nerveCanal: { kind: 'nerveCanal', actorRef: makeActorRef(), visible: true, setVisible: () => {}, opacity: 0.94, triangleCount: 0, label: '神经管' },
+    roi: { kind: 'roi', actorRef: makeActorRef(), visible: true, setVisible: () => {}, opacity: 1.0, triangleCount: 0, label: 'ROI' },
+    toothRoot: { kind: 'toothRoot', actorRef: makeActorRef(), visible: false, setVisible: () => {}, opacity: 1.0, triangleCount: 0, label: '牙根' },
+    annotation: { kind: 'annotation', actorRef: makeActorRef(), visible: true, setVisible: () => {}, opacity: 1.0, triangleCount: 0, label: '注释' },
+  }
+}
 import { deriveDefaultROI } from '../../imaging/mesh/roi/deriveDefaultROI'
 import { meshTruthCheck } from '../../imaging/mesh/MeshRuntimeTruthCheck'
 import { createOverlayCoordinateAdapter } from '../../imaging/core/overlayCoordinateAdapter'
@@ -928,6 +953,8 @@ function VtkJsBoneWindowViewerInner({
   // ── Mesh pipeline refs ──
   const meshHookRef = useRef<MeshHookApi>(createMeshHook())
   const meshActorRef = useRef<MeshActorResult | null>(null)
+  const metalActorRef = useRef<any>(null)
+  const [metalVisible, setMetalVisible] = useState(true)
   const meshLifecycleRef = useRef<MeshLifecycleHandle>(createMeshLifecycle())
   const [meshStatus, setMeshStatus] = useState<'idle' | 'generating' | 'ready' | 'error'>('idle')
   const canalFrameRef = useRef(0)
@@ -1324,6 +1351,7 @@ function VtkJsBoneWindowViewerInner({
   /** Production mesh extraction: saved labelmap, or a native transient labelmap fallback. */
   const [meshProgress, setMeshProgress] = useState(0)
   const [meshStatusText, setMeshStatusText] = useState('')
+  const [meshLayers, setMeshLayers] = useState<Record<MeshLayerKind, MeshLayerState>>(createLayerRefs)
 
   const triggerMeshExtraction = useCallback(async () => {
     const state = vtkRef.current
@@ -1355,15 +1383,16 @@ function VtkJsBoneWindowViewerInner({
           throw new Error('自动骨分割接口不可用，请重新构建 imaging-core 并重启桌面端')
         }
         setMeshStatusText('Native worker 正在生成临时骨分割并提取骨面…')
-        const meshThreshold = 350
+        const meshThreshold = 220
         const meshCleanup = {
           threshold: meshThreshold,
           smoothingIterations: 20,
-          cropMarginVoxel: 6,
-          keepLargestComponents: 3,
-          minComponentVoxelCount: 5000,
+          cropMarginVoxel: 4,
+          keepLargestComponents: 8,
+          minComponentVoxelCount: 1200,
+          metalThreshold: 2500,
         }
-        console.info('[Mesh Extraction] cleanup params', meshCleanup)
+        console.info('[Mesh Extraction] bone params', meshCleanup)
         nativeResult = await imagingApi.extractAutoBoneMesh(sourceHandleId, meshCleanup)
       }
       if (!nativeResult?.ok || !nativeResult?.points || !nativeResult?.polys) {
@@ -1430,6 +1459,8 @@ function VtkJsBoneWindowViewerInner({
       if (existing) lm.replaceMesh('bone-surface', result, targetRenderer)
       else lm.addMesh('bone-surface', result, targetRenderer)
       meshActorRef.current = result
+      // Mesh Layer: bone actor assigned via dedicated ref (meshActorRef) — single-actor fallback NOTE
+      console.info('[Mesh Layer] bone actor attached via meshActorRef')
 
       // Mesh is on the overlay renderer (layer 1), so it always composites
       // on top of the volume. Opacity 0.90 gives a clean bone-surface look.
@@ -1449,6 +1480,28 @@ function VtkJsBoneWindowViewerInner({
       renderNow('mesh-extraction')
 
       await new Promise(r => setTimeout(r, 50))
+      // ── Metal / Implant mesh (if native returned dual-channel) ──
+      if (nativeResult?.metal_points && nativeResult?.metal_polys) {
+        try {
+          console.info('[Mesh Extraction] metal params', { threshold: 2500, cropMarginVoxel: 2, keepLargestComponents: 16, minComponentVoxelCount: 50 })
+          const metalResult = createMeshActorFromNative(nativeResult.metal_points, nativeResult.metal_polys, {
+            preset: 'clinical', opacity: 1.0,
+          })
+          const metalMbCheck = validateMeshBoundsInVolume(metalResult.actor.getBounds(), state.imagingVolume.geometry, 0.5)
+          if (metalMbCheck.pass) {
+            const targetRenderer = state.renderer
+            lm.addMesh('metal-implant', metalResult, targetRenderer)
+            metalActorRef.current = metalResult
+            metalResult.actor.setVisibility(metalVisible)
+            // White/metallic color for implants
+            metalResult.actor.getProperty().setColor(0.85, 0.82, 0.75)
+            metalResult.actor.getProperty().setOpacity(1.0)
+            console.info('[Mesh Extraction] metal mesh added')
+          }
+        } catch (e) {
+          console.warn('[Mesh Extraction] metal mesh failed:', e)
+        }
+      }
       setMeshProgress(100)
 
       meshTruthCheck({
@@ -1476,7 +1529,10 @@ function VtkJsBoneWindowViewerInner({
     const lm = meshLifecycleRef.current
     const bone = lm.getActive().find(m => m.id === 'bone-surface')
     const wasVisible = bone?.visible
-    if (bone) lm.toggleMeshVisibility('bone-surface')
+    if (bone) {
+      if (wasVisible) lm.hideMesh('bone-surface')
+      else lm.showMesh('bone-surface')
+    }
     // 同步体数据可见性：Mesh 显示时隐藏体数据，Mesh 隐藏时显示体数据
     if (toolbarMode === 'mesh') {
       const state = vtkRef.current
@@ -1485,14 +1541,19 @@ function VtkJsBoneWindowViewerInner({
         state.volumeActor?.setVisibility(volumeVisible)
         state.ghostActor?.setVisibility(volumeVisible && ghostBoneEnabled)
       }
+      // 同步金属可见性（跟随骨面）
+      const metalActor = meshLayers.metal.actorRef.current?.actor
+      if (metalActor) metalActor.setVisibility(!wasVisible)  // wasVisible = bone's old state
     }
     scheduleRender('mesh-toggle-vis')
-  }, [])
+  }, [toolbarMode, ghostBoneEnabled])
 
   const removeCurrentMesh = useCallback(() => {
     const lm = meshLifecycleRef.current
     lm.removeMesh('bone-surface', vtkRef.current?.renderer)
+    lm.removeMesh('metal-implant', vtkRef.current?.renderer)
     meshActorRef.current = null
+    metalActorRef.current = null
     setMeshStatus('idle')
     // 恢复体数据可见
     const state = vtkRef.current
@@ -1512,19 +1573,69 @@ function VtkJsBoneWindowViewerInner({
   }
   ;(window as any).debugShowMeshOnly = () => { /* see full version */ }
 
+  ;(window as any).debugMeshLayers = () => {
+    const layers: any = {}
+    // Use the actual refs used in extraction, not the state-managed layer refs
+    const boneActor = meshActorRef.current?.actor
+    const metalActor = metalActorRef.current?.actor
+    const bonePD = meshActorRef.current?.polyData
+    const metalPD = metalActorRef.current?.polyData
+    layers.bone = {
+      kind: 'bone',
+      visible: boneActor?.getVisibility?.() ?? false,
+      triangleCount: bonePD?.getPolys?.()?.getNumberOfCells?.() ?? bonePD?.getNumberOfCells?.() ?? 0,
+      bounds: bonePD?.getBounds?.() ?? null,
+      opacity: 0.90,
+      threshold: 220,
+      metalExclusionThreshold: 2500,
+    }
+    layers.metal = {
+      kind: 'metal',
+      visible: metalActor?.getVisibility?.() ?? false,
+      triangleCount: metalPD?.getPolys?.()?.getNumberOfCells?.() ?? metalPD?.getNumberOfCells?.() ?? 0,
+      bounds: metalPD?.getBounds?.() ?? null,
+      opacity: 1.0,
+      threshold: 2500,
+    }
+    layers.nerveCanal = {
+      visible: vtkRef.current?.canalTubes?.left?.actor?.getVisibility?.() !== false,
+      leftPoints: pendingCanalsRef.current?.left?.points?.length ?? 0,
+      rightPoints: pendingCanalsRef.current?.right?.points?.length ?? 0,
+      tubeRadius: pendingCanalsRef.current?.left?.radius ?? 1.5,
+    }
+    layers.roi = {
+      visible: roiEnabledRef.current,
+      roiBox: roiBoxRef.current,
+    }
+    return { layers }
+  }
+
   ;(window as any).debugMeshExtraction = () => {
     const state = vtkRef.current
     const polyData = meshActorRef.current?.polyData
     const triCount = polyData?.getPolys?.()?.getNumberOfCells?.() ?? polyData?.getNumberOfCells?.() ?? 0
     const bounds = polyData?.getBounds?.() ?? null
+    const metalPolyData = metalActorRef.current?.polyData
+    const metalTriCount = metalPolyData?.getPolys?.()?.getNumberOfCells?.() ?? metalPolyData?.getNumberOfCells?.() ?? 0
     return {
-      threshold: 350,
-      cropMarginVoxel: 6,
-      keepLargestComponents: 3,
-      minComponentVoxelCount: 5000,
-      triangleCount: triCount,
-      meshBounds: bounds,
-      meshVisible: meshActorRef.current?.actor?.getVisibility?.() ?? false,
+      bone: {
+        threshold: 220,
+        metalExclusionThreshold: 2500,
+        cropMarginVoxel: 4,
+        keepLargestComponents: 8,
+        minComponentVoxelCount: 1200,
+        triangleCount: triCount,
+        meshBounds: bounds,
+        meshVisible: meshActorRef.current?.actor?.getVisibility?.() ?? false,
+      },
+      metal: {
+        threshold: 2500,
+        cropMarginVoxel: 2,
+        keepLargestComponents: 16,
+        minComponentVoxelCount: 50,
+        triangleCount: metalTriCount,
+        meshVisible: metalActorRef.current?.actor?.getVisibility?.() ?? false,
+      },
     }
   }
 
@@ -3298,7 +3409,7 @@ function VtkJsBoneWindowViewerInner({
             <button
               type="button"
               disabled={!ready}
-              onClick={() => applyViewMode('clinical')}
+              onClick={() => toolbarMode === 'mesh' ? setViewMode('clinical') : applyViewMode('clinical')}
               className={`h-8 rounded-[10px] px-4 text-[13px] font-medium transition-colors disabled:opacity-40 ${
                 viewMode === 'clinical'
                   ? 'bg-[#2563EB] text-white border border-[#2563EB]'
@@ -3310,7 +3421,7 @@ function VtkJsBoneWindowViewerInner({
             <button
               type="button"
               disabled={!ready}
-              onClick={() => applyViewMode('communication')}
+              onClick={() => toolbarMode === 'mesh' ? setViewMode('communication') : applyViewMode('communication')}
               className={`h-8 rounded-[10px] px-4 text-[13px] font-medium transition-colors disabled:opacity-40 ${
                 viewMode === 'communication'
                   ? 'bg-[#14B8A6] text-white border border-[#14B8A6]'
@@ -3324,13 +3435,15 @@ function VtkJsBoneWindowViewerInner({
                 type="button"
                 disabled={!ready}
                 onClick={async () => {
+                  console.info('[STL Export] exporting bone layer only')
+                  console.info('[STL Export] to include metal, use exportSTL({ layers: [\'bone\', \'metal\'] })')
                   const api = (window as any).electronAPI?.imaging
                   if (!api?.exportThresholdStl) return
                   const handleId = series?.nativeRenderHandleId || series?.nativeHandleId || ''
                   if (!handleId) return
                   api.exportThresholdStl(handleId, {
-                    threshold: 400,
-                    smoothingIterations: 3,
+                    threshold: 220,
+                    smoothingIterations: 12,
                     decimationReduction: 0.3,
                     fileName: `${(series?.label || 'bone-surface').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]/g, '_')}.stl`,
                   })
@@ -3381,127 +3494,180 @@ function VtkJsBoneWindowViewerInner({
         onTransitionEnd={() => syncVtkLayout('panel-transition-end')}
         className={`absolute right-4 top-16 z-10 w-[min(286px,calc(100%-2rem))] rounded-xl border border-gray-700/80 bg-gray-950/95 p-4 shadow-xl backdrop-blur transition duration-200 ${controlsVisible ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-[115%] opacity-0'}`}
       >
-        <h3 className="text-sm font-semibold text-gray-100">Interactive 3D Bone Window</h3>
-        <p className="mt-1 text-[11px] leading-relaxed text-gray-400">VTK.js 三维颌骨开窗查看。当前先实现主 3D 骨窗、平面剥层和沟通截图取景。</p>
-        <div className="mt-3 rounded-lg border border-gray-800 bg-black/40 px-3 py-2 text-[11px] leading-relaxed text-gray-300">
-          <p className="font-medium text-gray-100">当前风格：{STYLES.find(item => item.id === style)?.label}</p>
-          <p className="mt-1 text-gray-400">渲染质量：{QUALITIES.find(item => item.id === quality)?.label} · 浅金骨色、黑背景、大 3D 主视窗。</p>
-        </div>
-        <div className="mt-3 border-t border-gray-800 pt-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[11px] font-medium text-gray-300">Ghost Bone</p>
-              <p className="mt-0.5 text-[10px] text-gray-500">保留透明颌骨轮廓，突出当前重点区域</p>
+        {toolbarMode ? (
+          toolbarMode === 'mesh' ? (
+            <>
+              <h3 className="text-sm font-semibold text-gray-100">3D骨面 · 分层控制</h3>
+              <div className="mt-3 space-y-2">
+                <p className="text-[11px] leading-relaxed text-gray-400">每层可独立显示/隐藏。默认只导出骨面层 STL。</p>
+                <div className="rounded-lg border border-gray-800 bg-black/40 p-3 text-[11px] text-gray-300">
+                  <label className="flex items-center justify-between">
+                    <span>🦴 骨面</span>
+                    <span className="text-gray-500">{meshActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                  </label>
+                  <label className="mt-2 flex items-center justify-between">
+                    <span>🏗️ 植体/金属</span>
+                    <span className="text-gray-500">{metalActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                  </label>
+                  <label className="mt-2 flex items-center justify-between">
+                    <span>🧠 神经管</span>
+                    <span className="text-gray-500">{pendingCanalsRef.current?.left?.points?.length ?? 0}L / {pendingCanalsRef.current?.right?.points?.length ?? 0}R 点</span>
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" onClick={toggleMeshVisibility} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">骨面 {meshActorRef.current?.actor?.getVisibility?.() ? '●' : '○'}</button>
+                  {metalActorRef.current && (
+                    <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">植体 {metalVisible ? '●' : '○'}</button>
+                  )}
+                  <button type="button" onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">神经管</button>
+                  <button type="button" onClick={removeCurrentMesh} className="rounded bg-red-950/70 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-900/80">删除全部</button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <h3 className="text-sm font-semibold text-gray-100">Interactive 3D Bone Window</h3>
+              <p className="mt-1 text-[11px] leading-relaxed text-gray-400">VTK.js 三维颌骨开窗查看。当前先实现主 3D 骨窗、平面剥层和沟通截图取景。</p>
+              <div className="mt-3 rounded-lg border border-gray-800 bg-black/40 px-3 py-2 text-[11px] leading-relaxed text-gray-300">
+                <p className="font-medium text-gray-100">当前风格：{STYLES.find(item => item.id === style)?.label}</p>
+                <p className="mt-1 text-gray-400">渲染质量：{QUALITIES.find(item => item.id === quality)?.label} · 浅金骨色、黑背景、大 3D 主视窗。</p>
+              </div>
+              <div className="mt-3 border-t border-gray-800 pt-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-medium text-gray-300">Ghost Bone</p>
+                    <p className="mt-0.5 text-[10px] text-gray-500">保留透明颌骨轮廓，突出当前重点区域</p>
+                  </div>
+                  <button type="button" disabled={!ready} onClick={() => updateGhostEnabled(!ghostBoneEnabled)} className={`rounded px-2 py-1 text-[11px] disabled:opacity-40 ${ghostBoneEnabled ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{ghostBoneEnabled ? '开启' : '关闭'}</button>
+                </div>
+                <div className={`mt-2 flex items-center gap-2 ${ghostBoneEnabled ? '' : 'pointer-events-none opacity-40'}`}>
+                  <input type="range" min="0" max="100" step="1" value={Math.round(ghostBoneOpacity * 100)} disabled={!ready} onChange={event => updateGhostOpacity(Number(event.target.value) / 100)} className="w-28 accent-violet-500 disabled:opacity-40" />
+                  <span>{Math.round(ghostBoneOpacity * 100)}%</span>
+                </div>
+              </div>
+              <div className="mt-3 border-t border-gray-800 pt-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-medium text-gray-300">ROI 沟通聚焦</p>
+                    <p className="mt-0.5 text-[10px] text-gray-500">区域可视与截图沟通</p>
+                  </div>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {(Object.entries([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>)).map(([id, label]) => (
+                    <button type="button" key={id} disabled={!ready} onClick={() => updateFocusMode(id as FocusMode)} title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-3 border-t border-gray-800 pt-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-medium text-gray-300">渲染方式</p>
+                    <p className="mt-0.5 text-[10px] text-gray-500">体素渲染 · 逐层采样。对牙科 CBCT 的骨髓腔和骨小梁表现力优于传统面绘制。</p>
+                  </div>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {(Object.entries([['high','高清体绘制'],['balanced','平衡'],['performance','质量优先'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
+                    <button type="button" key={id} disabled={!ready} onClick={() => updateQuality(id as RenderQuality)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === id ? 'bg-gray-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-gray-500">采样距离会结合当前 CBCT 体素间距自动计算；旋转时进入快速档，静止后恢复当前画质。</p>
+              </div>
+              <div className="mt-3 border-t border-gray-800 pt-3">
+                <p className="text-[11px] font-medium text-gray-400">开窗方向</p>
+                <div className="mt-2 grid grid-cols-2 gap-1">
+                  {DIRECTIONS.map(item => (
+                    <button type="button" key={item.id} disabled={!ready} onClick={() => updateDirection(item.id)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${direction === item.id ? 'bg-red-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{item.label}</button>
+                  ))}
+                </div>
+              </div>
+              <label className="mt-3 block border-t border-gray-800 pt-3 text-xs text-gray-300">
+                <span className="mb-1.5 flex justify-between">
+                  <span>开窗深度</span>
+                  <span className="tabular-nums text-red-300">{depth}%</span>
+                </span>
+                <input type="range" min="0" max="96" step="1" value={depth} disabled={!ready} onChange={event => updateDepth(Number(event.target.value))} className="w-full accent-red-500 disabled:opacity-40" />
+              </label>
+              <div className="mt-4 rounded-lg border border-gray-800 bg-gray-900/70 p-3 text-[11px] leading-relaxed text-gray-300">
+                <p><span className="font-medium text-white">左键拖动</span>：旋转颌骨</p>
+                <p className="mt-1"><span className="font-medium text-white">滚轮</span>：缩放视图</p>
+                <p className="mt-1"><span className="font-medium text-white">Alt + 滚轮</span>：逐层剥开颌骨</p>
+                <p className="mt-1"><span className="font-medium text-white">Alt + Shift + 滚轮</span>：细调 1%</p>
+              </div>
+              <p className={`mt-3 text-[11px] ${interacting ? 'text-amber-300' : 'text-emerald-300'}`}>{interacting ? '交互快速采样中' : '静止后恢复精细体绘制'}</p>
+            </>
+          )
+        ) : (
+          <>
+            <h3 className="text-sm font-semibold text-gray-100">Interactive 3D Bone Window</h3>
+            <p className="mt-1 text-[11px] leading-relaxed text-gray-400">VTK.js 三维颌骨开窗查看。当前先实现主 3D 骨窗、平面剥层和沟通截图取景。</p>
+            <div className="mt-3 rounded-lg border border-gray-800 bg-black/40 px-3 py-2 text-[11px] leading-relaxed text-gray-300">
+              <p className="font-medium text-gray-100">当前风格：{STYLES.find(item => item.id === style)?.label}</p>
+              <p className="mt-1 text-gray-400">渲染质量：{QUALITIES.find(item => item.id === quality)?.label} · 浅金骨色、黑背景、大 3D 主视窗。</p>
             </div>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() => updateGhostEnabled(!ghostBoneEnabled)}
-              className={`rounded px-2 py-1 text-[11px] disabled:opacity-40 ${ghostBoneEnabled ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}
-            >
-              {ghostBoneEnabled ? '开启' : '关闭'}
-            </button>
-          </div>
-          <label className="mt-2 block text-[11px] text-gray-400">
-            <span className="mb-1 flex justify-between">
-              <span>轮廓透明度</span>
-              <span>{Math.round(ghostBoneOpacity * 100)}%</span>
-            </span>
-            <input
-              type="range"
-              min="0.15"
-              max="0.25"
-              step="0.01"
-              value={ghostBoneOpacity}
-              disabled={!ready || !ghostBoneEnabled}
-              onChange={event => updateGhostOpacity(Number(event.target.value))}
-              className="w-full accent-violet-500 disabled:opacity-40"
-            />
-          </label>
-          <label className="mt-2 flex items-center gap-2 text-[11px] text-gray-400">
-            <input
-              type="checkbox"
-              checked={ghostBoneAutoHide}
-              onChange={event => updateGhostAutoHide(event.target.checked)}
-              className="accent-violet-500"
-            />
-            旋转、缩放和平移时自动隐藏
-          </label>
-        </div>
-        <div className="mt-3 border-t border-gray-800 pt-3">
-          <p className="text-[11px] font-medium text-gray-400">ROI 沟通聚焦</p>
-          <div className="mt-2 grid grid-cols-2 gap-1">
-            {([
-              ['none', '无聚焦'],
-              ['nerve', '神经管'],
-              ['implant', '植体'],
-              ['custom', '当前区域'],
-            ] as Array<[FocusMode, string]>).map(([id, label]) => (
-              <button
-                type="button"
-                key={id}
-                disabled={!ready}
-                onClick={() => updateFocusMode(id)}
-                title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined}
-                className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <p className="mt-2 text-[10px] leading-relaxed text-gray-500">神经管聚焦只使用已保存的真实患者坐标；没有植体对象时不会生成模拟植体。</p>
-        </div>
-        <div className="mt-3 border-t border-gray-800 pt-3">
-          <p className="text-[11px] font-medium text-gray-400">渲染质量</p>
-          <div className="mt-2 grid grid-cols-2 gap-1">
-            {QUALITIES.map(item => (
-              <button
-                type="button"
-                key={item.id}
-                disabled={!ready}
-                title={item.hint}
-                onClick={() => updateQuality(item.id)}
-                className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === item.id ? 'bg-blue-700 text-white' : 'bg-gray-900 text-gray-400'}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-gray-500">采样距离会结合当前 CBCT 体素间距自动计算；旋转时进入快速档，静止后恢复当前画质。</p>
-        </div>
-        <div className="mt-3 border-t border-gray-800 pt-3">
-          <p className="text-[11px] font-medium text-gray-400">开窗方向</p>
-          <div className="mt-2 grid grid-cols-2 gap-1">
-            {DIRECTIONS.map(item => (
-              <button type="button" key={item.id} disabled={!ready} onClick={() => updateDirection(item.id)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${direction === item.id ? 'bg-red-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{item.label}</button>
-            ))}
-          </div>
-        </div>
-        <label className="mt-3 block border-t border-gray-800 pt-3 text-xs text-gray-300">
-          <span className="mb-1.5 flex justify-between">
-            <span>开窗深度</span>
-            <span className="tabular-nums text-red-300">{depth}%</span>
-          </span>
-          <input
-            type="range"
-            min="0"
-            max="96"
-            step="1"
-            value={depth}
-            disabled={!ready}
-            onChange={event => updateDepth(Number(event.target.value))}
-            className="w-full accent-red-500 disabled:opacity-40"
-          />
-        </label>
-        <div className="mt-4 rounded-lg border border-gray-800 bg-gray-900/70 p-3 text-[11px] leading-relaxed text-gray-300">
-          <p><span className="font-medium text-white">左键拖动</span>：旋转颌骨</p>
-          <p className="mt-1"><span className="font-medium text-white">滚轮</span>：缩放视图</p>
-          <p className="mt-1"><span className="font-medium text-white">Alt + 滚轮</span>：逐层剥开颌骨</p>
-          <p className="mt-1"><span className="font-medium text-white">Alt + Shift + 滚轮</span>：细调 1%</p>
-        </div>
-        <p className={`mt-3 text-[11px] ${interacting ? 'text-amber-300' : 'text-emerald-300'}`}>
-          {interacting ? '交互快速采样中' : '静止后恢复精细体绘制'}
-        </p>
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] font-medium text-gray-300">Ghost Bone</p>
+                  <p className="mt-0.5 text-[10px] text-gray-500">保留透明颌骨轮廓，突出当前重点区域</p>
+                </div>
+                <button type="button" disabled={!ready} onClick={() => updateGhostEnabled(!ghostBoneEnabled)} className={`rounded px-2 py-1 text-[11px] disabled:opacity-40 ${ghostBoneEnabled ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{ghostBoneEnabled ? '开启' : '关闭'}</button>
+              </div>
+              <div className={`mt-2 flex items-center gap-2 ${ghostBoneEnabled ? '' : 'pointer-events-none opacity-40'}`}>
+                <input type="range" min="0" max="100" step="1" value={Math.round(ghostBoneOpacity * 100)} disabled={!ready} onChange={event => updateGhostOpacity(Number(event.target.value) / 100)} className="w-28 accent-violet-500 disabled:opacity-40" />
+                <span>{Math.round(ghostBoneOpacity * 100)}%</span>
+              </div>
+            </div>
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] font-medium text-gray-300">ROI 沟通聚焦</p>
+                  <p className="mt-0.5 text-[10px] text-gray-500">区域可视与截图沟通</p>
+                </div>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {(Object.entries([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>)).map(([id, label]) => (
+                  <button type="button" key={id} disabled={!ready} onClick={() => updateFocusMode(id as FocusMode)} title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
+                ))}
+              </div>
+            </div>
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] font-medium text-gray-300">渲染方式</p>
+                  <p className="mt-0.5 text-[10px] text-gray-500">体素渲染 · 逐层采样。对牙科 CBCT 的骨髓腔和骨小梁表现力优于传统面绘制。</p>
+                </div>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {(Object.entries([['high','高清体绘制'],['balanced','平衡'],['performance','质量优先'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
+                  <button type="button" key={id} disabled={!ready} onClick={() => updateQuality(id as RenderQuality)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === id ? 'bg-gray-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
+                ))}
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-gray-500">采样距离会结合当前 CBCT 体素间距自动计算；旋转时进入快速档，静止后恢复当前画质。</p>
+            </div>
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <p className="text-[11px] font-medium text-gray-400">开窗方向</p>
+              <div className="mt-2 grid grid-cols-2 gap-1">
+                {DIRECTIONS.map(item => (
+                  <button type="button" key={item.id} disabled={!ready} onClick={() => updateDirection(item.id)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${direction === item.id ? 'bg-red-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{item.label}</button>
+                ))}
+              </div>
+            </div>
+            <label className="mt-3 block border-t border-gray-800 pt-3 text-xs text-gray-300">
+              <span className="mb-1.5 flex justify-between">
+                <span>开窗深度</span>
+                <span className="tabular-nums text-red-300">{depth}%</span>
+              </span>
+              <input type="range" min="0" max="96" step="1" value={depth} disabled={!ready} onChange={event => updateDepth(Number(event.target.value))} className="w-full accent-red-500 disabled:opacity-40" />
+            </label>
+            <div className="mt-4 rounded-lg border border-gray-800 bg-gray-900/70 p-3 text-[11px] leading-relaxed text-gray-300">
+              <p><span className="font-medium text-white">左键拖动</span>：旋转颌骨</p>
+              <p className="mt-1"><span className="font-medium text-white">滚轮</span>：缩放视图</p>
+              <p className="mt-1"><span className="font-medium text-white">Alt + 滚轮</span>：逐层剥开颌骨</p>
+              <p className="mt-1"><span className="font-medium text-white">Alt + Shift + 滚轮</span>：细调 1%</p>
+            </div>
+            <p className={`mt-3 text-[11px] ${interacting ? 'text-amber-300' : 'text-emerald-300'}`}>{interacting ? '交互快速采样中' : '静止后恢复精细体绘制'}</p>
+          </>
+        )}
       </aside>
 
       <div ref={containerRef} className="absolute inset-0" />
@@ -3615,9 +3781,15 @@ function VtkJsBoneWindowViewerInner({
             <span className="text-[10px] text-emerald-400">3D骨面已生成</span>
           )}
           {meshStatus === 'ready' && (
-            <div className="flex gap-1">
+            <div className="flex flex-wrap gap-1">
               <button type="button" onClick={toggleMeshVisibility}
-                className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">显示/隐藏</button>
+                className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">骨面 {meshLayers.bone.actorRef.current?.actor?.getVisibility?.() ? '●' : '○'}</button>
+              {metalActorRef.current && (
+                <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }}
+                  className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">植体 {metalVisible ? '●' : '○'}</button>
+              )}
+              <button type="button" onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }}
+                className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">神经管</button>
               <button type="button" onClick={removeCurrentMesh}
                 className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">删除</button>
             </div>

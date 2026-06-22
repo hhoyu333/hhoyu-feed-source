@@ -44,8 +44,8 @@ const handlers: Record<string, Handler> = {
     )
   },
 
-  extractAutoBoneMesh: ([handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount]) =>
-    mod.nativeExtractAutoBoneMesh(handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount),
+  extractAutoBoneMesh: ([handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold]) =>
+    mod.nativeExtractAutoBoneMesh(handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold),
 }
 
 parentPort?.on('message', ({ id, command, args }: { id: number; command: string; args: any[] }) => {

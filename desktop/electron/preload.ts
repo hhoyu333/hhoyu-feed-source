@@ -92,7 +92,7 @@ export interface ElectronAPI {
       origin: number[]
       direction: number[]
     }, segmentIndex?: number, smoothingIterations?: number) => Promise<any>
-    extractAutoBoneMesh: (handleId: string, options?: { threshold?: number; smoothingIterations?: number; cropMarginVoxel?: number; keepLargestComponents?: number; minComponentVoxelCount?: number }) => Promise<any>
+    extractAutoBoneMesh: (handleId: string, options?: { threshold?: number; smoothingIterations?: number; cropMarginVoxel?: number; keepLargestComponents?: number; minComponentVoxelCount?: number; metalThreshold?: number }) => Promise<any>
     // ITK bridge (Phase 1)
     itkScanFolder: (folderPath: string) => Promise<any>
     itkLoadSeries: (folderPath: string, seriesUid: string) => Promise<any>
