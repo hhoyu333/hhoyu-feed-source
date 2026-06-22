@@ -9,19 +9,15 @@ function DesktopDownloadNotice() {
         <p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-600">HHOYU Dental Imaging</p>
         <h1 className="mt-4 text-2xl font-bold text-gray-900 dark:text-white">CBCT 影像工作区仅在桌面端提供</h1>
         <p className="mt-4 text-sm leading-7 text-gray-500 dark:text-gray-400">
-          浏览器不会加载、解析或计算 DICOM / CBCT 影像。请下载桌面客户端，使用本机原生影像引擎完成浏览、MPR、三维重建和牙弓 CPR。
+          浏览器不会加载、解析或计算 DICOM / CBCT 影像。请下载 Windows 桌面端，使用本机原生影像引擎完成浏览、MPR、三维重建和牙弓 CPR。
         </p>
-        <div className="mt-8 flex items-center justify-center gap-4">
-          <a href="/downloads/HHOYU-Dental-Imaging-mac-arm64.zip"
-            className="inline-flex h-11 items-center justify-center rounded-full bg-blue-600 px-6 text-sm font-bold text-white hover:bg-blue-700"
-          >🍎 macOS 桌面端</a>
-          <a href="/downloads/HHOYU-Dental-Imaging-win-x64.zip"
-            className="inline-flex h-11 items-center justify-center rounded-full bg-gray-600 px-6 text-sm font-bold text-white hover:bg-gray-700"
-          >🪟 Windows 桌面端</a>
-        </div>
-        <p className="mt-4 text-xs text-gray-400 dark:text-gray-500 leading-relaxed">
-          ⚠️ Beta 版 · macOS 首次打开提示「无法验证开发者」：系统设置 → 隐私与安全性 → 仍要打开
-        </p>
+        <a
+          href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
+          download
+          className="mt-8 inline-flex h-11 items-center justify-center rounded-full bg-blue-600 px-6 text-sm font-bold text-white hover:bg-blue-700"
+        >
+          下载 Windows 桌面端
+        </a>
       </div>
     </div>
   )

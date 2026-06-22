@@ -1,6 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { initializeRuntime } from './CornerstoneDicomViewer'
 import { loadSegmentationCaseState, saveSegmentationCaseState } from '../../services/dicom/segmentationCaseState'
+import { createWadoImageIds, getCornerstoneRuntime } from '../../imaging/core/dicomDataService'
+import {
+  acquireCornerstoneVolume,
+  createSeriesVolumeId,
+  releaseCornerstoneVolume,
+  type CornerstoneVolumeLease,
+} from '../../imaging/core/volumeDataService'
 
 type Series = {
   id?: string
@@ -76,10 +82,7 @@ export default function CornerstoneSegmentationViewer({ series, onStatusChange, 
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [savedAt, setSavedAt] = useState('')
-  const imageIds = useMemo(() => (series?.slices || []).map(slice => {
-    const url = new URL(slice.fileUrl, window.location.origin).toString()
-    return `wadouri:${url}`
-  }), [series])
+  const imageIds = useMemo(() => createWadoImageIds(series?.slices), [series])
 
   const saveDraft = async () => {
     if (!series?.id || !labelmapVolumeRef.current || !window.electronAPI?.fs) return
@@ -124,9 +127,10 @@ export default function CornerstoneSegmentationViewer({ series, onStatusChange, 
     let toolGroup: any = null
     let coreRuntime: typeof import('@cornerstonejs/core') | null = null
     let toolsRuntime: typeof import('@cornerstonejs/tools') | null = null
+    let sourceVolumeLease: CornerstoneVolumeLease | null = null
     let markDirty: ((event: Event) => void) | null = null
     const renderingEngineId = `dicom-segmentation-rendering-${uid}`
-    const sourceVolumeId = `cornerstoneStreamingImageVolume:dicom-segmentation-source-${series?.id || uid}-${uid}`
+    const sourceVolumeId = createSeriesVolumeId(series?.id, imageIds, '-seg')
     const labelmapVolumeId = `dicom-segmentation-labelmap-${series?.id || uid}-${uid}`
     const segmentationId = `dicom-segmentation-${series?.id || uid}-${uid}`
     const toolGroupId = `dicom-segmentation-tools-${uid}`
@@ -145,7 +149,8 @@ export default function CornerstoneSegmentationViewer({ series, onStatusChange, 
     setSavedAt('')
     onStatusChange(`分割编辑器正在载入 ${imageIds.length} 个 CBCT 切片`)
 
-    initializeRuntime().then(async ({ core, tools }) => {
+    getCornerstoneRuntime().then(async runtime => {
+      const { core, tools } = runtime
       if (disposed) return
       coreRuntime = core
       toolsRuntime = tools
@@ -185,8 +190,17 @@ export default function CornerstoneSegmentationViewer({ series, onStatusChange, 
       activateEditTool(tools, toolGroup, activeTool)
       toolGroupRef.current = toolGroup
 
-      await core.imageLoader.loadAndCacheImage(imageIds[Math.floor(imageIds.length / 2)])
-      const sourceVolume = await core.volumeLoader.createAndCacheVolume(sourceVolumeId, { imageIds })
+      sourceVolumeLease = await acquireCornerstoneVolume({
+        volumeId: sourceVolumeId,
+        imageIds,
+        runtime,
+      })
+      if (disposed) {
+        sourceVolumeLease.release()
+        sourceVolumeLease = null
+        return
+      }
+      const sourceVolume = sourceVolumeLease.volume
       await core.setVolumesForViewports(renderingEngine, [{ volumeId: sourceVolumeId }], allViewportIds)
       const labelmapVolume = core.volumeLoader.createAndCacheDerivedLabelmapVolume(sourceVolumeId, { volumeId: labelmapVolumeId })
       labelmapVolumeRef.current = labelmapVolume
@@ -277,8 +291,8 @@ export default function CornerstoneSegmentationViewer({ series, onStatusChange, 
         toolsRuntime.ToolGroupManager.destroyToolGroup(toolGroupId)
       }
       renderingEngine?.destroy()
-      coreRuntime?.cache.removeVolumeLoadObject(labelmapVolumeId)
-      coreRuntime?.cache.removeVolumeLoadObject(sourceVolumeId)
+      releaseCornerstoneVolume(labelmapVolumeId).catch(() => {})
+      sourceVolumeLease?.release()
       toolGroupRef.current = null
       runtimeToolsRef.current = null
       segmentationIdRef.current = ''

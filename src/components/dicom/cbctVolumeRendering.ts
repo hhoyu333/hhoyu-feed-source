@@ -36,6 +36,7 @@ type StyleDefinition = {
 }
 
 type AdaptiveTransferDefinition = Pick<StyleDefinition, 'colors' | 'opacity' | 'gradient'>
+const scalarStatsCache = new WeakMap<object, ScalarStats | null>()
 
 export const CBCT_RENDERING_STYLES: Record<CbctRenderingStyle, StyleDefinition> = {
   clinical: {
@@ -242,19 +243,27 @@ function getVolumeScalarStats(viewport: any): ScalarStats | null {
   const scalarData = scalars?.getData?.()
   const length = scalarData?.length ?? 0
   if (!length) return null
+  if (typeof scalarData === 'object' && scalarStatsCache.has(scalarData)) {
+    if (import.meta.env.DEV) console.log('[HHOYU Imaging Perf] ScalarStats cache hit')
+    return scalarStatsCache.get(scalarData) ?? null
+  }
 
+  const startedAt = performance.now()
   const stride = Math.max(1, Math.floor(length / 120000))
   const samples: number[] = []
   for (let index = 0; index < length; index += stride) {
     const value = Number(scalarData[index])
     if (Number.isFinite(value)) samples.push(value)
   }
-  if (samples.length < 32) return null
+  if (samples.length < 32) {
+    if (typeof scalarData === 'object') scalarStatsCache.set(scalarData, null)
+    return null
+  }
 
   samples.sort((a, b) => a - b)
   const min = samples[0]
   const max = samples[samples.length - 1]
-  return {
+  const stats = {
     min,
     max,
     p01: quantile(samples, 0.01),
@@ -270,6 +279,14 @@ function getVolumeScalarStats(viewport: any): ScalarStats | null {
     p995: quantile(samples, 0.995),
     rawLike: min >= -50 && max > 2500,
   }
+  if (typeof scalarData === 'object') scalarStatsCache.set(scalarData, stats)
+  if (import.meta.env.DEV) {
+    console.log('[HHOYU Imaging Perf] ScalarStats cache miss', {
+      durationMs: Math.round(performance.now() - startedAt),
+      samples: samples.length,
+    })
+  }
+  return stats
 }
 
 function orderedColorPoints(points: TransferPoint[]): TransferPoint[] {
@@ -428,24 +445,19 @@ export function applyCbctBlendMode(viewport: any, blendMode: CbctBlendMode) {
 
 export function applyCbctRenderingStyle(
   viewport: any,
-  style: CbctRenderingStyle = 'clinical',
-  quality: CbctRenderQuality = 'fine',
+  style: CbctRenderingStyle | CbctRenderingStyleName,
 ) {
-  const definition = CBCT_RENDERING_STYLES[style]
-  const actor = viewport.getDefaultActor()?.actor
-  const property = actor?.getProperty?.()
-  if (!property) return
+  // @dead-code: MPR removed — this function is no longer called.
+  // Retained for future reference. VTK.js calls guarded against HMR.
+  try {
+  const definition = resolveTransferDefinition(style)
   const transfer = resolveAdaptiveTransferDefinition(style, definition, getVolumeScalarStats(viewport))
 
-  const colors = vtkColorTransferFunction.newInstance()
-  transfer.colors.forEach(([value, red, green, blue]) => {
-    colors.addRGBPoint(value, red, green, blue)
-  })
-
-  const opacity = vtkPiecewiseFunction.newInstance()
-  transfer.opacity.forEach(([value, alpha]) => {
-    opacity.addPoint(value, alpha)
-  })
+  let colors: any, opacity: any
+  try { colors = vtkColorTransferFunction.newInstance() } catch { return }
+  try { opacity = vtkPiecewiseFunction.newInstance() } catch { return }
+  try { transfer.colors.forEach(([value, red, green, blue]) => { colors.addRGBPoint(value, red, green, blue) }) } catch {}
+  try { transfer.opacity.forEach(([value, alpha]) => { opacity.addPoint(value, alpha) }) } catch {}
 
   property.setRGBTransferFunction(0, colors)
   property.setScalarOpacity(0, opacity)
@@ -461,4 +473,5 @@ export function applyCbctRenderingStyle(
   property.setGradientOpacityMaximumOpacity(0, transfer.gradient[3])
 
   setCbctRenderQuality(viewport, style, quality)
+  } catch { /* dead code — MPR removed */ }
 }

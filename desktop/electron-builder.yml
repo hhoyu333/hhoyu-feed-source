@@ -1,0 +1,74 @@
+appId: com.hhoyu.desktop
+productName: HHOYU Dental Imaging
+copyright: Copyright © 2025 HHOYU
+
+directories:
+  output: release
+  buildResources: resources
+
+files:
+  - dist/**/*
+  - package.json
+
+extraResources:
+  - from: ../dist
+    to: renderer
+    filter:
+      - "**/*"
+
+mac:
+  category: public.app-category.medical
+  icon: resources/icon.png
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  hardenedRuntime: true
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.plist
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+  extraResources:
+    - from: ../packages/imaging-core/target/release
+      to: imaging-core
+      filter:
+        - "hhoyu_imaging_core.node"
+        - "libhhoyu_itk_bridge.dylib"
+        - "vtk_render_server"
+
+win:
+  icon: resources/icon.png
+  # Enable after the Windows code-signing certificate is configured.
+  # Keeping this off also avoids requiring Developer Mode merely to unpack
+  # electron-builder's signing helper on Windows build machines.
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: msi
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-win-${arch}.${ext}
+  extraResources:
+    - from: ../packages/imaging-core/target/release
+      to: imaging-core
+      filter:
+        - "hhoyu_imaging_core.node"
+        - "hhoyu_itk_bridge.dll"
+        - "*.dll"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+publish:
+  provider: generic
+  url: https://www.hhoyu.com/updates
+  channel: latest

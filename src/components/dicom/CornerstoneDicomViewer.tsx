@@ -1,13 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  createWadoImageIds,
+  getCornerstoneRuntime,
+  type CornerstoneRuntime,
+} from '../../imaging/core/dicomDataService'
 
 type ViewerTool = 'windowLevel' | 'pan' | 'zoom' | 'length' | 'angle'
 type Series = {
   slices?: Array<{ fileId: string, fileUrl: string }>
 } | null
-export type Runtime = {
-  core: typeof import('@cornerstonejs/core')
-  tools: typeof import('@cornerstonejs/tools')
-}
+export type Runtime = CornerstoneRuntime
 type Props = {
   series: Series
   sliceIndex: number
@@ -18,45 +20,6 @@ type Props = {
   annotations: any[]
   onAnnotationsChange: (annotations: any[]) => void
   onViewportAPI?: (api: { applyPreset: (center: number, width: number) => void; getVOI: () => { center: number; width: number } | null }) => void
-}
-
-let runtimePromise: Promise<Runtime> | null = null
-
-export async function initializeRuntime(): Promise<Runtime> {
-  if (!runtimePromise) {
-    runtimePromise = Promise.all([
-      import('@cornerstonejs/core'),
-      import('@cornerstonejs/tools'),
-      import('@cornerstonejs/dicom-image-loader'),
-    ]).then(async ([core, tools, dicomLoader]) => {
-      await core.init()
-      dicomLoader.init({
-        beforeSend: async xhr => {
-          if (xhr) xhr.withCredentials = true
-          return {}
-        },
-      })
-      await tools.init()
-      const toolClasses = [
-        tools.PanTool,
-        tools.ZoomTool,
-        tools.WindowLevelTool,
-        tools.StackScrollTool,
-        tools.LengthTool,
-        tools.AngleTool,
-        tools.TrackballRotateTool,
-        tools.BrushTool,
-        tools.CircleScissorsTool,
-        tools.RectangleScissorsTool,
-      ]
-      toolClasses.forEach(toolClass => tools.addTool(toolClass))
-      return { core, tools }
-    }).catch(error => {
-      runtimePromise = null
-      throw error
-    })
-  }
-  return runtimePromise
 }
 
 function activateTool(runtime: Runtime, toolGroup: any, activeTool: ViewerTool) {
@@ -100,10 +63,7 @@ export default function CornerstoneDicomViewer({
   const [loading, setLoading] = useState(false)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
-  const imageIds = useMemo(() => (series?.slices || []).map(slice => {
-    const url = new URL(slice.fileUrl, window.location.origin).toString()
-    return `wadouri:${url}`
-  }), [series])
+  const imageIds = useMemo(() => createWadoImageIds(series?.slices), [series])
 
   useEffect(() => { onSliceChangeRef.current = onSliceChange }, [onSliceChange])
   useEffect(() => { onErrorRef.current = onError }, [onError])
@@ -151,7 +111,7 @@ export default function CornerstoneDicomViewer({
     setReady(false)
     setError('')
 
-    initializeRuntime().then(async runtime => {
+    getCornerstoneRuntime().then(async runtime => {
       if (disposed) return
       runtimeRef.current = runtime
       const { core, tools } = runtime

@@ -1,0 +1,585 @@
+// HHOYU Imaging Core — Rust napi-rs native addon
+//
+// Architecture:
+//   lib.rs            Entry point + napi module init
+//   types.rs          Shared type definitions
+//   dicom/            DICOM I/O and metadata parsing
+//   volume/           Volume building and resampling
+//   mpr/              Multi-planar reconstruction
+//   measurements/     Length, angle, ROI calculations
+//   nerve_canal/      Nerve canal interpolation and distance
+//   export/           Screenshot compression and asset generation
+
+pub mod types;
+pub mod dicom;
+pub mod volume;
+pub mod mpr;
+pub mod measurements;
+pub mod nerve_canal;
+pub mod export;
+pub mod itk_bridge;
+pub mod vtk_bridge;
+pub mod panoramic;
+pub mod nerve_canal_detect;
+pub mod cpu_renderer;
+pub mod mesh_export;
+pub mod gpu_info;
+
+use napi_derive::napi;
+use crate::types::*;
+
+// ── ITK bridge napi exports ──
+
+#[napi(object)]
+pub struct ItkLoadSeriesResult {
+    pub handle_id: String,
+    pub volume: VolumePreviewResult,
+}
+
+#[napi]
+pub fn itk_scan_dicom_folder(folder_path: String) -> napi::Result<SeriesScanResult> {
+    itk_bridge::scan_dicom_folder(&folder_path)
+}
+
+#[napi]
+pub fn itk_load_series_from_folder(
+    folder_path: String,
+    series_uid: String,
+) -> napi::Result<ItkLoadSeriesResult> {
+    let (handle_id, volume) = itk_bridge::load_series_from_folder(&folder_path, &series_uid)?;
+    Ok(ItkLoadSeriesResult { handle_id, volume })
+}
+
+#[napi]
+pub fn itk_load_series_from_files(
+    file_paths: Vec<String>,
+) -> napi::Result<ItkLoadSeriesResult> {
+    let (handle_id, volume) = itk_bridge::load_series_from_files(&file_paths)?;
+    Ok(ItkLoadSeriesResult { handle_id, volume })
+}
+
+// ── VTK volume renderer napi exports ──
+
+#[napi(object)]
+pub struct VtkRenderResult {
+    pub data: napi::bindgen_prelude::Buffer,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[napi] pub fn vtk_renderer_init(w: i32, h: i32) -> napi::Result<()> { vtk_bridge::ensure_init(w, h) }
+
+#[napi] pub fn vtk_renderer_set_volume(handle_id: String) -> napi::Result<()> {
+    vtk_bridge::load_volume_from_store(&handle_id)
+}
+
+/// 0=stack_axial, 1=mpr, 2=volume_3d, 3=volume_clip, 4=panoramic, 5=nerve_canal
+#[napi] pub fn vtk_renderer_set_mode(mode: i32) { vtk_bridge::set_mode(mode); }
+
+/// plane: 0=axial, 1=coronal, 2=sagittal
+#[napi] pub fn vtk_renderer_set_slice(plane: i32, index: i32) { vtk_bridge::set_slice(plane, index); }
+
+#[napi] pub fn vtk_renderer_set_window_level(window: f64, level: f64) { vtk_bridge::set_window_level(window, level); }
+
+#[napi] pub fn vtk_renderer_set_preset(preset: i32) { vtk_bridge::set_preset(preset); }
+
+#[napi]
+pub fn vtk_renderer_set_camera(px: f64, py: f64, pz: f64, fx: f64, fy: f64, fz: f64, ux: f64, uy: f64, uz: f64) {
+    vtk_bridge::set_camera([px, py, pz], [fx, fy, fz], [ux, uy, uz]);
+}
+
+#[napi]
+pub fn vtk_renderer_set_clip(active: bool, ox: f64, oy: f64, oz: f64, nx: f64, ny: f64, nz: f64) {
+    vtk_bridge::set_clip(active, [ox, oy, oz], [nx, ny, nz]);
+}
+
+#[napi] pub fn vtk_renderer_add_canal_point(side: i32, x: f64, y: f64, z: f64) { vtk_bridge::add_canal_point(side, x, y, z); }
+#[napi] pub fn vtk_renderer_clear_canal(side: i32) { vtk_bridge::clear_canal(side); }
+#[napi] pub fn vtk_renderer_set_canal_side(side: i32) { vtk_bridge::set_canal_active_side(side); }
+#[napi] pub fn vtk_renderer_set_canal_points(side: i32, points: Vec<f64>, radius: f64, visible: bool) -> napi::Result<()> {
+    vtk_bridge::set_canal_points(side, &points, radius, visible)
+}
+#[napi] pub fn vtk_renderer_set_implants(values: Vec<f64>) -> napi::Result<()> { vtk_bridge::set_implants(&values) }
+
+#[napi] pub fn vtk_renderer_render(width: i32, height: i32) -> napi::Result<VtkRenderResult> {
+    let data = vtk_bridge::render_frame(width, height)?;
+    Ok(VtkRenderResult { data, width, height })
+}
+
+#[napi] pub fn vtk_renderer_resize(w: i32, h: i32) { vtk_bridge::resize(w, h); }
+#[napi] pub fn vtk_renderer_destroy() { vtk_bridge::destroy(); }
+
+#[napi(object)]
+pub struct MeshRefineNapiResult {
+    pub ok: bool,
+    pub points: napi::bindgen_prelude::Buffer,
+    pub polys: Vec<i32>,
+    pub metrics: serde_json::Value,
+}
+
+/// Native C++ VTK mesh refinement: CleanPolyData + FillHoles + Normals.
+/// Input points/polys are float arrays (cast to f32 in C++ FFI).
+/// Returns points as Buffer (Float32 bytes) — no f64 serialization overhead.
+#[napi]
+pub fn native_refine_mesh_polydata(
+    points: Vec<f64>,
+    polys: Vec<f64>,
+    clean: Option<bool>,
+    fill_holes: Option<bool>,
+    hole_size: Option<f64>,
+    recompute_normals: Option<bool>,
+) -> MeshRefineNapiResult {
+    let points_f32: Vec<f32> = points.iter().map(|&v| v as f32).collect();
+    let polys_i32: Vec<i32> = polys.iter().map(|&v| v as i32).collect();
+    let result = mesh_export::refine_mesh_polydata_ffi(
+        &points_f32, &polys_i32,
+        clean.unwrap_or(true),
+        fill_holes.unwrap_or(true),
+        hole_size.unwrap_or(2.0),
+        recompute_normals.unwrap_or(true),
+    );
+    // Convert f32 Vec to raw bytes → Buffer (zero-copy to JS Float32Array)
+    let f32_slice = &result.points;
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            f32_slice.as_ptr() as *const u8,
+            f32_slice.len() * 4,
+        )
+    };
+    MeshRefineNapiResult {
+        ok: result.ok,
+        points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
+        polys: result.polys,
+        metrics: result.metrics,
+    }
+}
+
+#[napi]
+pub fn native_extract_labelmap_mesh(
+    labels: napi::bindgen_prelude::Buffer,
+    dimensions: Vec<i32>,
+    spacing: Vec<f64>,
+    origin: Vec<f64>,
+    direction: Vec<f64>,
+    segment_index: i32,
+    smoothing_iterations: Option<i32>,
+) -> napi::Result<MeshRefineNapiResult> {
+    if dimensions.len() != 3 || spacing.len() != 3 || origin.len() != 3 || direction.len() != 9 {
+        return Err(napi::Error::from_reason("invalid labelmap geometry"));
+    }
+    let result = mesh_export::extract_labelmap_mesh_ffi(
+        labels.as_ref(),
+        [dimensions[0], dimensions[1], dimensions[2]],
+        [spacing[0], spacing[1], spacing[2]],
+        [origin[0], origin[1], origin[2]],
+        direction.as_slice().try_into().unwrap(),
+        segment_index,
+        smoothing_iterations.unwrap_or(20),
+    )?;
+    let bytes = unsafe { std::slice::from_raw_parts(result.points.as_ptr() as *const u8, result.points.len() * 4) };
+    Ok(MeshRefineNapiResult {
+        ok: result.ok,
+        points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
+        polys: result.polys,
+        metrics: result.metrics,
+    })
+}
+
+/// Create a transient binary bone labelmap from the loaded volume, then run
+/// the same direction-aware native VTK labelmap pipeline used by saved edits.
+#[napi]
+pub fn native_extract_auto_bone_mesh(
+    handle_id: String,
+    threshold: Option<f64>,
+    smoothing_iterations: Option<i32>,
+    crop_margin_voxel: Option<i32>,
+    keep_largest_components: Option<i32>,
+    min_component_voxel_count: Option<i32>,
+) -> napi::Result<MeshRefineNapiResult> {
+    let volume = volume::get_volume(&handle_id)?;
+    if volume.data.is_empty() {
+        return Err(napi::Error::from_reason("volume is empty"));
+    }
+
+    // Device intensity scales differ. Estimate from robust volume quantiles
+    // unless the caller explicitly supplies a calibrated threshold.
+    let effective_threshold = threshold.filter(|value| value.is_finite()).unwrap_or_else(|| {
+        let step = (volume.data.len() / 500_000).max(1);
+        let mut sample: Vec<i16> = volume.data.iter().step_by(step).copied().collect();
+        sample.sort_unstable();
+        let at = |q: f64| sample[((sample.len() - 1) as f64 * q).round() as usize] as f64;
+        let p20 = at(0.20);
+        let p50 = at(0.50);
+        let p95 = at(0.95);
+        (p50 + 0.45 * (p95 - p50)).max(p20)
+    });
+    let labels: Vec<u8> = volume.data.iter()
+        .map(|&value| if value as f64 >= effective_threshold { 1 } else { 0 })
+        .collect();
+    let foreground = labels.iter().filter(|&&value| value == 1).count();
+    if foreground == 0 {
+        return Err(napi::Error::from_reason("automatic bone labelmap is empty"));
+    }
+
+    // ── Border cropping ──
+    let crop = (crop_margin_voxel.unwrap_or(0)).max(0) as usize;
+    let (dx, dy, dz) = (volume.dims.0 as usize, volume.dims.1 as usize, volume.dims.2 as usize);
+    let cropped: Vec<u8> = if crop > 0 {
+        labels.iter().enumerate().map(|(i, &v)| {
+            let x = i % dx;
+            let y = (i / dx) % dy;
+            let z = i / (dx * dy);
+            if x < crop || x >= dx.saturating_sub(crop)
+                || y < crop || y >= dy.saturating_sub(crop)
+                || z < crop || z >= dz.saturating_sub(crop)
+            { 0 } else { v }
+        }).collect()
+    } else {
+        labels
+    };
+
+    // ── Connected component filtering ──
+    let keep_n = keep_largest_components.unwrap_or(0).max(0) as usize;
+    let min_vox = min_component_voxel_count.unwrap_or(0).max(0) as usize;
+    let filtered = if keep_n > 0 || min_vox > 0 {
+        let components = mesh_export::connected_components_3d(&cropped, dx, dy, dz);
+        // Sort components by size descending
+        let mut sorted: Vec<(usize, usize)> = components.iter()
+            .enumerate().filter(|(_, &count)| count >= min_vox)
+            .map(|(idx, &count)| (idx, count))
+            .collect();
+        sorted.sort_by(|a, b| b.1.cmp(&a.1));
+        let keep_ids: std::collections::HashSet<usize> = sorted.iter()
+            .take(if keep_n > 0 { keep_n } else { sorted.len() })
+            .map(|(idx, _)| *idx)
+            .collect();
+        let component_map = mesh_export::compute_component_map(&cropped, dx, dy, dz, &components);
+        let total_before = components.len();
+        let kept = keep_ids.len();
+        let removed = total_before.saturating_sub(kept);
+        println!("[Mesh Extraction] components total={} kept={} removed={}", total_before, kept, removed);
+        cropped.iter().enumerate().map(|(i, &v)| {
+            if v == 0 { 0 } else {
+                let comp = component_map[i];
+                if keep_ids.contains(&comp) { 1 } else { 0 }
+            }
+        }).collect()
+    } else {
+        cropped
+    };
+
+    let foreground_after = filtered.iter().filter(|&&v| v == 1).count();
+    if foreground_after == 0 {
+        return Err(napi::Error::from_reason("bone labelmap empty after cleanup (threshold too high or crop too large)"));
+    }
+
+    let mut result = mesh_export::extract_labelmap_mesh_ffi(
+        &filtered,
+        [dx as i32, dy as i32, dz as i32],
+        [volume.spacing.0, volume.spacing.1, volume.spacing.2],
+        volume.origin,
+        volume.direction,
+        1,
+        smoothing_iterations.unwrap_or(20),
+    )?;
+    result.metrics["source"] = serde_json::json!("transient-auto-labelmap-native-vtk");
+    result.metrics["threshold"] = serde_json::json!(effective_threshold);
+    result.metrics["cropMarginVoxel"] = serde_json::json!(crop);
+    result.metrics["componentsKept"] = serde_json::json!(keep_n);
+    result.metrics["minComponentVoxelCount"] = serde_json::json!(min_vox);
+    result.metrics["threshold"] = serde_json::json!(effective_threshold);
+    result.metrics["foregroundVoxels"] = serde_json::json!(foreground);
+    let bytes = unsafe {
+        std::slice::from_raw_parts(result.points.as_ptr() as *const u8, result.points.len() * 4)
+    };
+    Ok(MeshRefineNapiResult {
+        ok: result.ok,
+        points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
+        polys: result.polys,
+        metrics: result.metrics,
+    })
+}
+
+#[napi]
+pub fn export_threshold_stl(
+    handle_id: String,
+    output_path: String,
+    threshold: f64,
+    smoothing_iterations: i32,
+    decimation_reduction: f64,
+) -> napi::Result<StlExportResult> {
+    mesh_export::export_threshold_stl(
+        &handle_id,
+        &output_path,
+        threshold,
+        smoothing_iterations,
+        decimation_reduction,
+    )
+}
+
+// ── Panoramic reconstruction napi exports ──
+
+#[napi(object)]
+pub struct ArchCurveNapi {
+    pub points: Vec<serde_json::Value>,  // [{x,y,z}, ...]
+    pub proposal_method: String,
+    pub confidence: f64,
+    pub error: Option<String>,
+}
+
+#[napi(object)]
+pub struct PanoramicNapi {
+    pub data: napi::bindgen_prelude::Buffer,
+    pub width: i32,
+    pub height: i32,
+    pub pixel_width_mm: f64,
+    pub pixel_height_mm: f64,
+    pub arch_length_mm: f64,
+    pub error: Option<String>,
+}
+
+/// Auto-detect dental arch curve from a loaded volume.
+#[napi]
+pub fn panoramic_detect_arch(handle_id: String) -> napi::Result<ArchCurveNapi> {
+    let vol = volume::get_volume(&handle_id)?;
+    let dims = (vol.dims.0 as i32, vol.dims.1 as i32, vol.dims.2 as i32);
+    let spacing = (vol.spacing.0, vol.spacing.1, vol.spacing.2);
+
+    let result = panoramic::detect_arch_curve(&vol.data, dims, spacing, vol.origin, vol.direction);
+    Ok(ArchCurveNapi {
+        points: result.points.iter().map(|p| {
+            serde_json::json!({"x": p.x, "y": p.y, "z": p.z})
+        }).collect(),
+        proposal_method: result.proposal_method,
+        confidence: result.confidence,
+        error: result.error,
+    })
+}
+
+/// Compute panoramic projection along an arch curve.
+#[napi]
+pub fn panoramic_compute(
+    handle_id: String,
+    curve_points: Vec<serde_json::Value>,
+    strip_width: i32,
+    output_height: i32,
+    projection_mode: Option<String>,
+    surface_offset_mm: Option<f64>,
+    cross_section_line_angle_deg: Option<f64>,
+) -> napi::Result<PanoramicNapi> {
+    let vol = volume::get_volume(&handle_id)?;
+    let dims = (vol.dims.0 as i32, vol.dims.1 as i32, vol.dims.2 as i32);
+    let spacing = (vol.spacing.0, vol.spacing.1, vol.spacing.2);
+
+    let curve: Vec<panoramic::ArchCurvePoint> = curve_points.iter().map(|v| {
+        panoramic::ArchCurvePoint {
+            x: v["x"].as_f64().unwrap_or(0.0),
+            y: v["y"].as_f64().unwrap_or(0.0),
+            z: v["z"].as_f64().unwrap_or(0.0),
+        }
+    }).collect();
+
+    let projection_mode = if projection_mode.as_deref() == Some("average") { 1 } else { 0 };
+    let result = panoramic::compute_panoramic(
+        &vol.data,
+        dims,
+        spacing,
+        vol.origin,
+        vol.direction,
+        &curve,
+        strip_width,
+        surface_offset_mm.unwrap_or(0.0),
+        cross_section_line_angle_deg.unwrap_or(0.0),
+        output_height,
+        projection_mode,
+    );
+
+    let buf = napi::bindgen_prelude::Buffer::from(result.data);
+
+    Ok(PanoramicNapi {
+        data: buf,
+        width: result.width,
+        height: result.height,
+        pixel_width_mm: result.pixel_width_mm,
+        pixel_height_mm: result.pixel_height_mm,
+        arch_length_mm: result.arch_length_mm,
+        error: result.error,
+    })
+}
+
+// ── Nerve canal detection napi exports ──
+
+#[napi(object)]
+pub struct CanalSplineNapi {
+    pub points: Vec<serde_json::Value>,
+    pub side: String,
+    pub radius: f64,
+    pub error: Option<String>,
+}
+
+#[napi(object)]
+pub struct NerveCanalsNapi {
+    pub left: CanalSplineNapi,
+    pub right: CanalSplineNapi,
+    pub error: Option<String>,
+}
+
+/// Detect inferior alveolar nerve canals using Frangi vesselness filter.
+#[napi]
+pub fn nerve_canal_detect(handle_id: String) -> napi::Result<NerveCanalsNapi> {
+    let vol = volume::get_volume(&handle_id)?;
+    let dims = (vol.dims.0 as i32, vol.dims.1 as i32, vol.dims.2 as i32);
+    let spacing = (vol.spacing.0, vol.spacing.1, vol.spacing.2);
+
+    let result = nerve_canal_detect::detect_nerve_canals(&vol.data, dims, spacing);
+
+    let to_napi = |s: &nerve_canal_detect::CanalSpline| CanalSplineNapi {
+        points: s.points.iter().map(|p| {
+            serde_json::json!({"x": p.x, "y": p.y, "z": p.z})
+        }).collect(),
+        side: s.side.clone(),
+        radius: s.radius,
+        error: s.error.clone(),
+    };
+
+    Ok(NerveCanalsNapi {
+        left: to_napi(&result.left),
+        right: to_napi(&result.right),
+        error: result.error,
+    })
+}
+
+// ═══════════════════════════════════════════════
+// CPU Renderer napi exports (RenderService backend)
+// ═══════════════════════════════════════════════
+
+#[napi(object)]
+pub struct CpuRenderFrame {
+    pub data: napi::bindgen_prelude::Buffer,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[napi(object)]
+pub struct CpuMprTriple {
+    pub axial: CpuRenderFrame,
+    pub coronal: CpuRenderFrame,
+    pub sagittal: CpuRenderFrame,
+}
+
+/// Render a single frame (stack, MPR single plane, MIP for 3D modes).
+/// mode: 0=stack_axial, 1=mpr, 2=volume_3d(MIP), 3=volume_clip(MIP), 4=panoramic, 5=nerve_canal
+/// plane: 0=axial, 1=coronal, 2=sagittal
+#[napi]
+pub fn cpu_render_frame(
+    handle_id: String,
+    mode: i32,
+    plane: i32,
+    slice_index: i32,
+    window: f64,
+    level: f64,
+) -> napi::Result<CpuRenderFrame> {
+    let mode = match mode {
+        0 => cpu_renderer::RenderMode::StackAxial,
+        1 => cpu_renderer::RenderMode::Mpr,
+        2 => cpu_renderer::RenderMode::Volume3d,
+        3 => cpu_renderer::RenderMode::VolumeClip,
+        4 => cpu_renderer::RenderMode::Panoramic,
+        5 => cpu_renderer::RenderMode::NerveCanal,
+        _ => return Err(napi::Error::from_reason("invalid mode")),
+    };
+    let plane = match plane {
+        0 => cpu_renderer::Plane::Axial,
+        1 => cpu_renderer::Plane::Coronal,
+        2 => cpu_renderer::Plane::Sagittal,
+        _ => cpu_renderer::Plane::Axial,
+    };
+
+    let params = cpu_renderer::RenderParams {
+        mode, plane,
+        slice_index: slice_index as u32,
+        window, level,
+        ..Default::default()
+    };
+
+    let frame = cpu_renderer::with_render_service(|svc| svc.render_frame(&handle_id, &params))
+        .map_err(|e| napi::Error::from_reason(e))?;
+
+    let buf = napi::bindgen_prelude::Buffer::from(frame.data);
+    Ok(CpuRenderFrame { data: buf, width: frame.width, height: frame.height })
+}
+
+/// Render MPR triple (axial + coronal + sagittal) at a center point.
+#[napi]
+pub fn cpu_render_mpr_triple(
+    handle_id: String,
+    cx: f64, cy: f64, cz: f64,
+    output_px: i32,
+    window: f64, level: f64,
+) -> napi::Result<CpuMprTriple> {
+    let frames = cpu_renderer::with_render_service(|svc| {
+        svc.render_mpr_triple(&handle_id, (cx, cy, cz), output_px as u32, window, level)
+    }).map_err(|e| napi::Error::from_reason(e))?;
+
+    let to_frame = |f: &cpu_renderer::RgbaFrame| -> CpuRenderFrame {
+        let buf = napi::bindgen_prelude::Buffer::from(f.data.clone());
+        CpuRenderFrame { data: buf, width: f.width, height: f.height }
+    };
+
+    Ok(CpuMprTriple {
+        axial: to_frame(&frames[0]),
+        coronal: to_frame(&frames[1]),
+        sagittal: to_frame(&frames[2]),
+    })
+}
+
+// ── Volume Data Export (for shared ArrayBuffer integration) ──
+/// Export raw volume data as Buffer (copies data — zero-copy Arc<Vec> planned for future)
+#[napi]
+pub fn get_volume_raw_buffer(handle_id: String) -> napi::Result<napi::bindgen_prelude::Buffer> {
+    let vol = crate::volume::get_volume(&handle_id)?;
+    // i16 → u8 byte slice → Buffer (one copy, safer than external buffer)
+    let byte_slice = unsafe {
+        std::slice::from_raw_parts(
+            vol.data.as_ptr() as *const u8,
+            vol.data.len() * 2,
+        )
+    };
+    Ok(napi::bindgen_prelude::Buffer::from(byte_slice.to_vec()))
+}
+
+#[napi(object)]
+pub struct VolumeInfoResult {
+    pub dim_x: i32,
+    pub dim_y: i32,
+    pub dim_z: i32,
+    pub spacing_x: f64,
+    pub spacing_y: f64,
+    pub spacing_z: f64,
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub origin_z: f64,
+    pub direction: Vec<f64>,
+    pub bits_allocated: i32,
+}
+
+#[napi]
+pub fn get_volume_info(handle_id: String) -> napi::Result<VolumeInfoResult> {
+    let vol = crate::volume::get_volume(&handle_id)?;
+    Ok(VolumeInfoResult {
+        dim_x: vol.dims.0 as i32,
+        dim_y: vol.dims.1 as i32,
+        dim_z: vol.dims.2 as i32,
+        spacing_x: vol.spacing.0,
+        spacing_y: vol.spacing.1,
+        spacing_z: vol.spacing.2,
+        origin_x: vol.origin[0],
+        origin_y: vol.origin[1],
+        origin_z: vol.origin[2],
+        direction: vol.direction.to_vec(),
+	    bits_allocated: vol.bits_allocated as i32,
+	  })
+}
+
+// ── GPU memory observation (P3) ──
+pub use gpu_info::{gpu_memory_usage, GpuMemoryUsage};
