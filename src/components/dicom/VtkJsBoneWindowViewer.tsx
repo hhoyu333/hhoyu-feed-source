@@ -49,6 +49,7 @@ import {
   deleteRoiEditVtkResources,
   intersectDisplayPointWithPlane,
   pickRoiHandle,
+  pickRoiCorner,
   pickRoiRing,
   ringIdToDragMode,
   roiHandleWorldPosition,
@@ -58,8 +59,9 @@ import {
   type RoiDragMode,
   type RoiEditVtkResources,
   type RoiHandleId,
-
+  type RoiCornerIndex,
 } from '../../imaging/roi/roi-edit-vtk'
+
 import { defaultOverlay, drawMedicalOverlay } from '../../imaging/screenshot/medical-overlay'
 import { Interactive3DErrorBoundary } from './Interactive3DErrorBoundary'
 import { mountOrchestrator, unmountOrchestrator } from '../../imaging/state/clinical-orchestrator'
@@ -3268,24 +3270,18 @@ function VtkJsBoneWindowViewerInner({
         return
       }
 
-      // No handle picked — try rotation rings
-      const ringId = pickRoiRing(state.roiEdit, display, state.overlayRenderer)
-      if (ringId) {
-        const dragMode = ringIdToDragMode(ringId)
-        if (!dragMode) return
-        // Normal of the rotation plane
-        let rotNormal: [number, number, number]
-        if (ringId === 'ring-xy') rotNormal = [...box.axesWorld[2]] as [number, number, number]      // Z axis
-        else if (ringId === 'ring-yz') rotNormal = [...box.axesWorld[0]] as [number, number, number] // X axis
-        else rotNormal = [...box.axesWorld[1]] as [number, number, number]                          // Y axis
-
+      // No handle picked — try corner handles for rotation
+      const cornerIndex = pickRoiCorner(state.roiEdit, display, state.overlayRenderer)
+      if (cornerIndex !== null) {
+        // Use camera's forward direction as rotation normal → rotates in screen plane
+        const rotNormal = Array.from(state.renderer.getActiveCamera().getDirectionOfProjection()) as [number, number, number]
         const startWorld = intersectDisplayPointWithPlane(apiWindow, state.overlayRenderer, display, box.centerWorld, rotNormal)
         if (!startWorld) return
 
         roiDragRef.current = {
           pointerId: event.pointerId,
           handle: null,
-          dragMode,
+          dragMode: 'rotate',
           startBox: {
             ...box,
             centerWorld: [...box.centerWorld],
@@ -3297,7 +3293,7 @@ function VtkJsBoneWindowViewerInner({
           startWorld,
           resizeDirection: null,
         }
-        roiEditDebugRef.current = { editMode: true, activeHandle: ringId, dragMode, isDragging: true }
+        roiEditDebugRef.current = { editMode: true, activeHandle: `corner-${cornerIndex}`, dragMode: 'rotate', isDragging: true }
         element.setPointerCapture?.(event.pointerId)
         element.style.cursor = 'grabbing'
         blockCameraInteraction(event)
@@ -3326,7 +3322,7 @@ function VtkJsBoneWindowViewerInner({
           drag.startBox.centerWorld[1] + delta[1],
           drag.startBox.centerWorld[2] + delta[2],
         ]
-      } else if (drag.dragMode === 'rotate-xy' || drag.dragMode === 'rotate-yz' || drag.dragMode === 'rotate-xz') {
+      } else if (drag.dragMode === 'rotate' || drag.dragMode === 'rotate-xy' || drag.dragMode === 'rotate-yz' || drag.dragMode === 'rotate-xz') {
         // Rotation: compute angle around the plane normal
         const center = drag.startBox.centerWorld
         const toStart: [number, number, number] = [
