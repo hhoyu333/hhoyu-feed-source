@@ -3142,17 +3142,17 @@ function VtkJsBoneWindowViewerInner({
         roiEditDebugRef.current = { editMode: true, activeHandle: null, dragMode: null, isDragging: false }
         updateRoiEditVtkResources(state.roiEdit, box, true)
         syncGhostVisibility(state, true)
-        // Auto-focus camera on ROI center
+        // Auto-focus camera on ROI center — 与"正面视角"按钮一致
         if (autoFocus && state.renderer) {
           const cam = state.renderer.getActiveCamera?.()
           if (!cam) return
-          const cx = box.centerWorld[0]
-          const cy = box.centerWorld[1]
-          const cz = box.centerWorld[2]
+          const imageData = state.imagingVolume?.renderData
+          if (!imageData) return
+          const [cx, cy, cz] = box.centerWorld
           cam.setFocalPoint(cx, cy, cz)
-          const dist = Math.max(...box.halfSizeWorld) * 3
-          // 正面视角：沿 +Y 方向看 ROI 中心
-          cam.setPosition(cx, cy + dist, cz)
+          const distance = getImageDiagonal(imageData) * 1.25
+          // 同 applyJawViewPreset('front') 公式：从正面(Y负方向)、略高于中心
+          cam.setPosition(cx, cy - distance, cz + distance * 0.08)
           cam.setViewUp(0, 0, 1)
           state.renderer.resetCameraClippingRange()
         }
