@@ -1352,6 +1352,7 @@ function VtkJsBoneWindowViewerInner({
   const [meshProgress, setMeshProgress] = useState(0)
   const [meshStatusText, setMeshStatusText] = useState('')
   const [meshLayers, setMeshLayers] = useState<Record<MeshLayerKind, MeshLayerState>>(createLayerRefs)
+  const meshMetricsRef = useRef<any>(null)
 
   const triggerMeshExtraction = useCallback(async () => {
     const state = vtkRef.current
@@ -1383,22 +1384,43 @@ function VtkJsBoneWindowViewerInner({
           throw new Error('自动骨分割接口不可用，请重新构建 imaging-core 并重启桌面端')
         }
         setMeshStatusText('Native worker 正在生成临时骨分割并提取骨面…')
-        const meshThreshold = 220
+        const meshThreshold = 180
         const meshCleanup = {
           threshold: meshThreshold,
           smoothingIterations: 20,
-          cropMarginVoxel: 4,
-          keepLargestComponents: 8,
-          minComponentVoxelCount: 1200,
-          metalThreshold: 2500,
+          cropMarginVoxel: 3,
+          keepLargestComponents: 12,
+          minComponentVoxelCount: 500,
+          metalThreshold: 2000,
         }
         console.info('[Mesh Extraction] bone params', meshCleanup)
+        console.info('[Mesh IPC] renderer params', meshCleanup)
         nativeResult = await imagingApi.extractAutoBoneMesh(sourceHandleId, meshCleanup)
+        // Debug: log layered mesh result structure
+        console.info('[Mesh Extraction] native result keys:', Object.keys(nativeResult || {}).join(', '))
+        console.info('[Mesh Extraction] bone pointsBuffer:', nativeResult?.bone?.pointsBuffer?.byteLength,
+          'polysBuffer:', nativeResult?.bone?.polysBuffer?.byteLength,
+          'tris:', nativeResult?.bone?.triangleCount)
+        console.info('[Mesh Extraction] metal pointsBuffer:', nativeResult?.metal?.pointsBuffer?.byteLength,
+          'polysBuffer:', nativeResult?.metal?.polysBuffer?.byteLength,
+          'tris:', nativeResult?.metal?.triangleCount)
+        console.info('[Mesh Extraction] native metrics:', JSON.stringify(nativeResult?.metrics))
+        meshMetricsRef.current = nativeResult?.metrics || null
+        ;(window as any).__meshMetrics = nativeResult?.metrics || null
       }
-      if (!nativeResult?.ok || !nativeResult?.points || !nativeResult?.polys) {
+      // ── Support both old (MeshRefineNapiResult) and new (LayeredMeshResult) formats ──
+      const isLayered = !!(nativeResult?.bone?.pointsBuffer && nativeResult?.bone?.polysBuffer)
+      const isOld = !!(nativeResult?.points)
+      if (!isLayered && !isOld) {
         throw new Error(nativeResult?.error || 'Native VTK 未返回有效骨面')
       }
-      const result = createMeshActorFromNative(nativeResult.points, nativeResult.polys, {
+      const bonePoints = isLayered
+        ? new Float32Array(nativeResult.bone.pointsBuffer)
+        : nativeResult.points as ArrayBuffer
+      const bonePolys = isLayered
+        ? new Int32Array(nativeResult.bone.polysBuffer)
+        : nativeResult.polys as ArrayLike<number>
+      const result = createMeshActorFromNative(bonePoints, bonePolys, {
         preset: 'clinical', opacity: 0.9,
       })
       const boundsCheck = validateMeshBoundsInVolume(result.actor.getBounds(), state.imagingVolume.geometry, 0.5)
@@ -1480,11 +1502,18 @@ function VtkJsBoneWindowViewerInner({
       renderNow('mesh-extraction')
 
       await new Promise(r => setTimeout(r, 50))
-      // ── Metal / Implant mesh (if native returned dual-channel) ──
-      if (nativeResult?.metal_points && nativeResult?.metal_polys) {
+      // ── Metal / Implant mesh (from LayeredMeshResult) ──
+      const metalTriCount = nativeResult?.metal?.triangleCount || 0
+      const metalPointCount = nativeResult?.metal?.pointCount || 0
+      if (metalTriCount > 0 && metalPointCount > 0) {
         try {
-          console.info('[Mesh Extraction] metal params', { threshold: 2500, cropMarginVoxel: 2, keepLargestComponents: 16, minComponentVoxelCount: 50 })
-          const metalResult = createMeshActorFromNative(nativeResult.metal_points, nativeResult.metal_polys, {
+          const metalPts = new Float32Array(nativeResult.metal.pointsBuffer)
+          const metalPols = new Int32Array(nativeResult.metal.polysBuffer)
+          if (metalPts.length === 0) {
+            throw new Error('[Mesh Layer] metal payload contract broken: triangleCount > 0 but pointsBuffer empty')
+          }
+          console.info('[Mesh Extraction] metal params', { threshold: meshCleanup.metalThreshold, cropMarginVoxel: 2, keepLargestComponents: 16, minComponentVoxelCount: 50 })
+          const metalResult = createMeshActorFromNative(metalPts, metalPols, {
             preset: 'clinical', opacity: 1.0,
           })
           const metalMbCheck = validateMeshBoundsInVolume(metalResult.actor.getBounds(), state.imagingVolume.geometry, 0.5)
@@ -1496,11 +1525,13 @@ function VtkJsBoneWindowViewerInner({
             // White/metallic color for implants
             metalResult.actor.getProperty().setColor(0.85, 0.82, 0.75)
             metalResult.actor.getProperty().setOpacity(1.0)
-            console.info('[Mesh Extraction] metal mesh added')
+            console.info('[Mesh Layer] metal mesh added')
           }
         } catch (e) {
-          console.warn('[Mesh Extraction] metal mesh failed:', e)
+          console.warn('[Mesh Layer] metal mesh failed:', e)
         }
+      } else {
+        console.info('[Mesh Layer] metal mesh not present (triangleCount=0)')
       }
       setMeshProgress(100)
 
@@ -1574,8 +1605,8 @@ function VtkJsBoneWindowViewerInner({
   ;(window as any).debugShowMeshOnly = () => { /* see full version */ }
 
   ;(window as any).debugMeshLayers = () => {
+    const m = meshMetricsRef.current || {}
     const layers: any = {}
-    // Use the actual refs used in extraction, not the state-managed layer refs
     const boneActor = meshActorRef.current?.actor
     const metalActor = metalActorRef.current?.actor
     const bonePD = meshActorRef.current?.polyData
@@ -1586,17 +1617,44 @@ function VtkJsBoneWindowViewerInner({
       triangleCount: bonePD?.getPolys?.()?.getNumberOfCells?.() ?? bonePD?.getNumberOfCells?.() ?? 0,
       bounds: bonePD?.getBounds?.() ?? null,
       opacity: 0.90,
-      threshold: 220,
-      metalExclusionThreshold: 2500,
+      threshold: m.threshold ?? 180,
+      scalarRange: [m.scalarMin ?? null, m.scalarMax ?? null],
+      configuredMetalThreshold: m.configuredMetalThreshold ?? null,
+      actualMetalThreshold: m.adaptiveMetalThreshold ?? null,
+      boneMaskVoxelCount: m.boneForegroundVoxels ?? null,
+      metalMaskVoxelCount: m.metalForegroundVoxels ?? null,
+      excludedFromBoneVoxelCount: m.excludedFromBoneVoxels ?? null,
+      pointCount: m.pointsAfter ?? null,
+      polyCount: m.polysAfter ?? null,
+      components: {
+        total: null,
+        kept: null,
+        removed: null,
+      },
     }
     layers.metal = {
       kind: 'metal',
       visible: metalActor?.getVisibility?.() ?? false,
-      triangleCount: metalPD?.getPolys?.()?.getNumberOfCells?.() ?? metalPD?.getNumberOfCells?.() ?? 0,
+      triangleCount: metalPD?.getPolys?.()?.getNumberOfCells?.() ?? metalPD?.getNumberOfCells?.() ?? m.metalMeshPolys ?? 0,
       bounds: metalPD?.getBounds?.() ?? null,
       opacity: 1.0,
-      threshold: 2500,
+      threshold: m.adaptiveMetalThreshold ?? null,
+      metalMaskVoxelCount: m.metalForegroundVoxels ?? null,
+      pointCount: m.metalMeshPoints ?? null,
+      polyCount: m.metalMeshPolys ?? null,
+      actorExists: metalActorRef.current !== null,
+      mapperExists: metalActorRef.current?.mapper !== null,
+      addedToRenderer: meshLifecycleRef.current.getActive().some(x => x.id === 'metal-implant'),
+      sourceField: 'LayeredMeshResult.metal',
+      components: {
+        total: null,
+        kept: null,
+        removed: null,
+      },
+      cropMarginVoxel: m.cropMarginVoxel ?? null,
+      totalMs: m.totalMs ?? null,
     }
+    layers.metrics = m
     layers.nerveCanal = {
       visible: vtkRef.current?.canalTubes?.left?.actor?.getVisibility?.() !== false,
       leftPoints: pendingCanalsRef.current?.left?.points?.length ?? 0,
@@ -3503,11 +3561,11 @@ function VtkJsBoneWindowViewerInner({
                 <div className="rounded-lg border border-gray-800 bg-black/40 p-3 text-[11px] text-gray-300">
                   <label className="flex items-center justify-between">
                     <span>🦴 骨面</span>
-                    <span className="text-gray-500">{meshActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                    <span className="text-gray-500">{meshActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? '...'} 三角面</span>
                   </label>
                   <label className="mt-2 flex items-center justify-between">
                     <span>🏗️ 植体/金属</span>
-                    <span className="text-gray-500">{metalActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                    <span className="text-gray-500">{metalActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? meshMetricsRef.current?.metalMeshPolys ?? 0} 三角面</span>
                   </label>
                   <label className="mt-2 flex items-center justify-between">
                     <span>🧠 神经管</span>

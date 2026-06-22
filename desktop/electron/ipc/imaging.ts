@@ -578,7 +578,15 @@ class SerialImagingWorker {
       if (!pending) return
       this.pending.delete(id)
       if (error) pending.reject(new Error(error))
-      else pending.resolve(result)
+      else {
+        // Diagnostic: log metal_points type and size
+        if (result?.metrics?.metalMeshPoints > 0) {
+          const mpType = result?.metal_points?.constructor?.name || typeof result?.metal_points
+          const mpLen = result?.metal_points?.byteLength ?? result?.metal_points?.length
+          console.log('[Worker Diag] metal_points type=' + mpType + ' byteLength=' + mpLen + ' metal_polys length=' + (result?.metal_polys?.length))
+        }
+        pending.resolve(result)
+      }
     })
     this.worker.on('error', err => {
       // Worker-level error = fail all in-flight. Queue will be drained again
@@ -1162,7 +1170,20 @@ export function registerImagingHandlers(): void {
     const minComponentVoxelCount = Math.max(0, Math.round(Number(options?.minComponentVoxelCount) || 0))
     const parsedMetalThreshold = Number(options?.metalThreshold)
     const metalThreshold = Number.isFinite(parsedMetalThreshold) ? parsedMetalThreshold : null
-    return serialImagingWorker.enqueue('extractAutoBoneMesh', [handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold])
+    console.log('[Mesh IPC] main params', { threshold, metalThreshold, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount })
+    return serialImagingWorker.enqueue('extractAutoBoneMesh', [handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold]).then((result: any) => {
+      // Diagnostic: log new LayeredMeshResult structure
+      if (result?.bone?.triangleCount) {
+        console.log('[Mesh IPC] result bone triangleCount:', result.bone.triangleCount)
+      }
+      if (result?.metal?.triangleCount) {
+        console.log('[Mesh IPC] result metal triangleCount:', result.metal.triangleCount)
+      }
+      if (result?.metrics?.metalMeshPoints) {
+        console.log('[Mesh IPC] result metrics metalMeshPoints:', result.metrics.metalMeshPoints)
+      }
+      return result
+    })
   })
 
   console.log('[ImagingCore] All IPC handlers registered')

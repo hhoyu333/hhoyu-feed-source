@@ -89,10 +89,13 @@ const BONE_CENTER = 400
 const BONE_WIDTH = 2000
 const CURVE_POINT_COUNT = 161
 const CONTROL_POINT_COUNT = 9
-const CPR_OFFSET_WHEEL_STEP_MM = 0.5
-const CPR_OFFSET_FAST_MULTIPLIER = 5
-const CROSSHAIR_HIT_TOLERANCE_CSS_PX = 6
+const CANVAS_CSS_HPX = 360
+const CROSSHAIR_HIT_TOLERANCE_CSS_PX = 12
 const CONTROL_POINT_HIT_TOLERANCE_CSS_PX = 10
+const CPR_OFFSET_WHEEL_STEP_MM = 0.5
+
+// Module-level cache for user-set axial index (persists across component remounts)
+let cachedAxialIndex: number | null = null
 const EMPTY_CANALS: Canals = {
   left: { side: 'left', points: [], visible: true, radius: 1.5 },
   right: { side: 'right', points: [], visible: true, radius: 1.5 },
@@ -1362,8 +1365,9 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
       const initialZ = assisted
         ? (Number.isFinite(medianZ) ? Math.round(medianZ) : Math.round(voxel.z))
         : Math.round(sliceCount / 2)
-      setAxialIndex(Math.max(0, Math.min(maxAxialIndex, saved?.axialIndex ?? initialZ)))
-      console.log('[DEBUG] arch info:', JSON.stringify({ proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted }))
+      setAxialIndex(Math.max(0, Math.min(maxAxialIndex, saved?.axialIndex ?? cachedAxialIndex ?? initialZ)))
+      cachedAxialIndex = saved?.axialIndex ?? cachedAxialIndex ?? null
+      console.log('[DEBUG] arch info:', JSON.stringify({ proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted, cached: cachedAxialIndex }))
       ;(window as any).__archInfo = { proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted }
       // 骨密度辅助定位：有 saved 时以保存方案为初始值，但仍运行精修
       if (api) {
@@ -2086,7 +2090,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
 
   const changeAxialIndex = useCallback((delta: number) => {
     if (!delta) return
-    setAxialIndex(current => Math.max(0, Math.min(maxAxialIndex, current + delta)))
+    setAxialIndex(current => { const next = Math.max(0, Math.min(maxAxialIndex, current + delta)); cachedAxialIndex = next; return next })
     setDirty(true)
   }, [maxAxialIndex])
 
@@ -2588,7 +2592,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
           </div>
           <div className="flex items-center gap-2 border-t border-gray-800 px-3 py-2 text-xs text-gray-400">
             <span>轴位层</span>
-            <input type="range" min="0" max={maxAxialIndex} value={Math.min(axialIndex, maxAxialIndex)} onChange={event => { setAxialIndex(Number(event.target.value)); setDirty(true) }} className="min-w-0 flex-1 accent-cyan-500" />
+            <input type="range" min="0" max={maxAxialIndex} value={Math.min(axialIndex, maxAxialIndex)} onChange={event => { const v = Number(event.target.value); setAxialIndex(v); cachedAxialIndex = v; setDirty(true) }} className="min-w-0 flex-1 accent-cyan-500" />
             <span className="tabular-nums text-cyan-400">{axialIndex + 1}/{maxAxialIndex + 1}</span>
           </div>
         </section>

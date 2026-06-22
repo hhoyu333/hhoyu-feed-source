@@ -115,8 +115,53 @@ pub struct MeshRefineNapiResult {
     pub points: napi::bindgen_prelude::Buffer,
     pub polys: Vec<i32>,
     pub metrics: serde_json::Value,
-    pub metal_points: Option<napi::bindgen_prelude::Buffer>,
-    pub metal_polys: Option<Vec<i32>>,
+    pub metal_points: napi::bindgen_prelude::Buffer,
+    pub metal_polys: Vec<i32>,
+}
+
+// ── Layered Mesh Payload (stable binary contract) ──
+// Bone + metal are identical NativeMeshPayload structs so the Worker/renderer
+// can read pointsBuffer/polysBuffer symmetrically.  Polys are binary Int32
+// (not Vec<i32>) to survive Electron IPC structured clone without field loss.
+
+#[napi(object)]
+pub struct NativeMeshPayload {
+    pub points: napi::bindgen_prelude::Buffer,
+    pub polys: napi::bindgen_prelude::Buffer,
+    pub point_count: u32,
+    pub triangle_count: u32,
+    pub bounds: Vec<f64>,
+}
+
+#[napi(object)]
+pub struct LayeredMeshNapiResult {
+    pub bone: NativeMeshPayload,
+    pub metal: NativeMeshPayload,
+    pub metrics_json: String,
+}
+
+/// Convert Vec<i32> (triangle indices) to binary Buffer of little-endian i32 bytes.
+fn i32_polys_to_buffer(polys: &[i32]) -> napi::bindgen_prelude::Buffer {
+    if polys.is_empty() {
+        return napi::bindgen_prelude::Buffer::from(vec![]);
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(polys.as_ptr() as *const u8, polys.len() * 4)
+    };
+    napi::bindgen_prelude::Buffer::from(bytes.to_vec())
+}
+
+fn compute_bounds_f32(points: &[f32]) -> Vec<f64> {
+    if points.len() < 3 {
+        return vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    }
+    let min_x = points.iter().step_by(3).map(|&v| v as f64).fold(f64::MAX, f64::min);
+    let max_x = points.iter().step_by(3).map(|&v| v as f64).fold(f64::MIN, f64::max);
+    let min_y = points.iter().skip(1).step_by(3).map(|&v| v as f64).fold(f64::MAX, f64::min);
+    let max_y = points.iter().skip(1).step_by(3).map(|&v| v as f64).fold(f64::MIN, f64::max);
+    let min_z = points.iter().skip(2).step_by(3).map(|&v| v as f64).fold(f64::MAX, f64::min);
+    let max_z = points.iter().skip(2).step_by(3).map(|&v| v as f64).fold(f64::MIN, f64::max);
+    vec![min_x, min_y, min_z, max_x, max_y, max_z]
 }
 
 /// Native C++ VTK mesh refinement: CleanPolyData + FillHoles + Normals.
@@ -153,8 +198,8 @@ pub fn native_refine_mesh_polydata(
         points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
         polys: result.polys,
         metrics: result.metrics,
-        metal_points: None,
-        metal_polys: None,
+        metal_points: napi::bindgen_prelude::Buffer::from(vec![]),
+        metal_polys: vec![],
     }
 }
 
@@ -186,8 +231,8 @@ pub fn native_extract_labelmap_mesh(
         points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
         polys: result.polys,
         metrics: result.metrics,
-        metal_points: None,
-        metal_polys: None,
+        metal_points: napi::bindgen_prelude::Buffer::from(vec![]),
+        metal_polys: vec![],
     })
 }
 
@@ -202,13 +247,13 @@ pub fn native_extract_auto_bone_mesh(
     keep_largest_components: Option<i32>,
     min_component_voxel_count: Option<i32>,
     metal_threshold: Option<f64>,
-) -> napi::Result<MeshRefineNapiResult> {
+) -> napi::Result<LayeredMeshNapiResult> {
     let volume = volume::get_volume(&handle_id)?;
     if volume.data.is_empty() {
         return Err(napi::Error::from_reason("volume is empty"));
     }
 
-    let effective_metal_threshold = metal_threshold.filter(|v| v.is_finite()).unwrap_or(2500.0);
+    let mut effective_metal_threshold = metal_threshold.filter(|v| v.is_finite()).unwrap_or(2500.0);
     let effective_threshold = threshold.filter(|value| value.is_finite()).unwrap_or_else(|| {
         let step = (volume.data.len() / 500_000).max(1);
         let mut sample: Vec<i16> = volume.data.iter().step_by(step).copied().collect();
@@ -220,6 +265,19 @@ pub fn native_extract_auto_bone_mesh(
         (p50 + 0.45 * (p95 - p50)).max(p20)
     });
 
+    // ── Scalar range diagnostics ──
+    let scalar_min = *volume.data.iter().min().unwrap_or(&0);
+    let scalar_max = *volume.data.iter().max().unwrap_or(&0);
+    let configured_metal = effective_metal_threshold;
+    // Adaptive metal: min(configured, scalar_max * 0.72), floor = max(bone+600, 1200)
+    let adaptive_metal = configured_metal
+        .min((scalar_max as f64) * 0.72)
+        .max((effective_threshold + 600.0).max(1200.0));
+    effective_metal_threshold = adaptive_metal;
+    println!("[Mesh Extraction] scalar range min={} max={}", scalar_min, scalar_max);
+    println!("[Mesh Extraction] bone threshold={} configured_metal={} adaptive_metal={}",
+        effective_threshold, configured_metal, effective_metal_threshold);
+
     // ── Channel 1: Bone labels (threshold .. metal_threshold) ──
     let bone_labels: Vec<u8> = volume.data.iter()
         .map(|&value| {
@@ -227,17 +285,27 @@ pub fn native_extract_auto_bone_mesh(
             if v >= effective_threshold && v < effective_metal_threshold { 1 } else { 0 }
         })
         .collect();
-    println!("[Mesh Extraction] bone threshold={} metal_exclusion={} foreground={}",
-        effective_threshold, effective_metal_threshold,
-        bone_labels.iter().filter(|&&v| v == 1).count());
+    let bone_foreground = bone_labels.iter().filter(|&&v| v == 1).count();
 
     // ── Channel 2: Metal labels (>= metal_threshold) ──
     let metal_labels: Vec<u8> = volume.data.iter()
         .map(|&value| if (value as f64) >= effective_metal_threshold { 1 } else { 0 })
         .collect();
     let metal_foreground = metal_labels.iter().filter(|&&v| v == 1).count();
-    println!("[Mesh Extraction] metal threshold={} foreground={}",
-        effective_metal_threshold, metal_foreground);
+
+    // ── Cross-check: voxels >= metal that would have been in bone ──
+    let excluded_from_bone = volume.data.iter()
+        .filter(|&&value| {
+            let v = value as f64;
+            v >= effective_threshold && v >= effective_metal_threshold
+        })
+        .count();
+
+    println!("[Mesh Extraction] mask counts bone={} metal={} excludedFromBone={}",
+        bone_foreground, metal_foreground, excluded_from_bone);
+    if metal_foreground == 0 {
+        println!("[Mesh Extraction] WARNING: metal mask empty; lower metalThreshold or inspect scalar calibration");
+    }
 
     let (dx, dy, dz) = (volume.dims.0 as usize, volume.dims.1 as usize, volume.dims.2 as usize);
     let crop = (crop_margin_voxel.unwrap_or(0)).max(0) as usize;
@@ -304,15 +372,25 @@ pub fn native_extract_auto_bone_mesh(
     bone_result.metrics["threshold"] = serde_json::json!(effective_threshold);
     bone_result.metrics["metalExclusionThreshold"] = serde_json::json!(effective_metal_threshold);
     bone_result.metrics["cropMarginVoxel"] = serde_json::json!(crop);
+    bone_result.metrics["scalarMin"] = serde_json::json!(scalar_min);
+    bone_result.metrics["scalarMax"] = serde_json::json!(scalar_max);
+    bone_result.metrics["configuredMetalThreshold"] = serde_json::json!(configured_metal);
+    bone_result.metrics["adaptiveMetalThreshold"] = serde_json::json!(effective_metal_threshold);
+    bone_result.metrics["boneForegroundVoxels"] = serde_json::json!(bone_foreground);
+    bone_result.metrics["metalForegroundVoxels"] = serde_json::json!(metal_foreground);
+    bone_result.metrics["excludedFromBoneVoxels"] = serde_json::json!(excluded_from_bone);
 
     let bone_bytes = unsafe {
         std::slice::from_raw_parts(bone_result.points.as_ptr() as *const u8, bone_result.points.len() * 4)
     };
 
     // ── Metal mesh (if any metal voxels) ──
-    let (metal_points_buf, metal_polys) = if metal_foreground > 0 {
-        let metal_filtered = filter_channel(&metal_labels, Some(2), Some(16), Some(50), "metal")?;
-        if metal_filtered.iter().filter(|&&v| v == 1).count() > 0 {
+    let (metal_points, metal_polys, metal_point_count, metal_triangle_count, metal_bounds) = if metal_foreground > 0 {
+        // Use gentler cleanup for metal: no border crop, keep more components
+        let metal_filtered = filter_channel(&metal_labels, Some(0), Some(20), Some(20), "metal")?;
+        let metal_fg_after = metal_filtered.iter().filter(|&&v| v == 1).count();
+        bone_result.metrics["metalForegroundAfterCropFilter"] = serde_json::json!(metal_fg_after);
+        if metal_fg_after > 0 {
             match mesh_export::extract_labelmap_mesh_ffi(
                 &metal_filtered,
                 [dx as i32, dy as i32, dz as i32],
@@ -326,30 +404,62 @@ pub fn native_extract_auto_bone_mesh(
                     let metal_bytes = unsafe {
                         std::slice::from_raw_parts(metal_result.points.as_ptr() as *const u8, metal_result.points.len() * 4)
                     };
-                    println!("[Mesh Extraction] metal mesh: {} points, {} polys",
-                        metal_result.points.len() / 3, metal_result.polys.len() / 3);
-                    (Some(napi::bindgen_prelude::Buffer::from(metal_bytes.to_vec())), Some(metal_result.polys))
+                    let pc = (metal_result.points.len() / 3) as u32;
+                    let tc = (metal_result.polys.len() / 3) as u32;
+                    let bo = compute_bounds_f32(&metal_result.points);
+                    println!("[Mesh Extraction] metal mesh: {} points, {} polys", pc, tc);
+                    bone_result.metrics["metalMeshPoints"] = serde_json::json!(pc);
+                    bone_result.metrics["metalMeshPolys"] = serde_json::json!(tc);
+                    (
+                        napi::bindgen_prelude::Buffer::from(metal_bytes.to_vec()),
+                        i32_polys_to_buffer(&metal_result.polys),
+                        pc, tc, bo,
+                    )
                 }
                 Err(e) => {
-                    println!("[Mesh Extraction] metal mesh failed: {}", e);
-                    (None, None)
+                    let msg = format!("{}", e);
+                    println!("[Mesh Extraction] metal mesh failed: {}", msg);
+                    bone_result.metrics["metalMeshError"] = serde_json::json!(msg);
+                    (napi::bindgen_prelude::Buffer::from(vec![]), napi::bindgen_prelude::Buffer::from(vec![]), 0u32, 0u32, vec![0.0; 6])
                 }
             }
         } else {
-            (None, None)
+            (napi::bindgen_prelude::Buffer::from(vec![]), napi::bindgen_prelude::Buffer::from(vec![]), 0u32, 0u32, vec![0.0; 6])
         }
     } else {
-        (None, None)
+        (napi::bindgen_prelude::Buffer::from(vec![]), napi::bindgen_prelude::Buffer::from(vec![]), 0u32, 0u32, vec![0.0; 6])
     };
 
-    Ok(MeshRefineNapiResult {
-        ok: bone_result.ok,
+    // ── Build NativeMeshPayload for bone ──
+    let bone_point_count = (bone_result.points.len() / 3) as u32;
+    let bone_triangle_count = (bone_result.polys.len() / 3) as u32;
+    let bone_bounds = compute_bounds_f32(&bone_result.points);
+    let bone = NativeMeshPayload {
         points: napi::bindgen_prelude::Buffer::from(bone_bytes.to_vec()),
-        polys: bone_result.polys,
-        metrics: bone_result.metrics,
-        metal_points: metal_points_buf,
-        metal_polys: metal_polys,
-    })
+        polys: i32_polys_to_buffer(&bone_result.polys),
+        point_count: bone_point_count,
+        triangle_count: bone_triangle_count,
+        bounds: bone_bounds,
+    };
+
+    let metal = NativeMeshPayload {
+        points: metal_points,
+        polys: metal_polys,
+        point_count: metal_point_count,
+        triangle_count: metal_triangle_count,
+        bounds: metal_bounds,
+    };
+
+    let metrics_json = serde_json::to_string(&bone_result.metrics)
+        .unwrap_or_else(|_| "{}".to_string());
+
+    println!("[Mesh Native] bone payload: {} pts, {} tris, {} bounds",
+        bone_point_count, bone_triangle_count, bone.bounds.len());
+    println!("[Mesh Native] metal payload: {} pts, {} tris",
+        metal_point_count, metal_triangle_count);
+    println!("[Mesh Native] metrics_json length: {}", metrics_json.len());
+
+    Ok(LayeredMeshNapiResult { bone, metal, metrics_json })
 }
 
 #[napi]

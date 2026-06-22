@@ -206,7 +206,12 @@ const api: ElectronAPI = {
     extractLabelmapMesh: (entry: any, segmentIndex = 1, smoothingIterations = 20) =>
       ipcRenderer.invoke('imaging:extract-labelmap-mesh', entry, segmentIndex, smoothingIterations),
     extractAutoBoneMesh: (handleId, options) =>
-      ipcRenderer.invoke('imaging:extract-auto-bone-mesh', handleId, options || {}),
+      ipcRenderer.invoke('imaging:extract-auto-bone-mesh', handleId, options || {}).then((result: any) => {
+        if (result?.metal?.triangleCount) {
+          console.log('[Mesh Preload] result metal triangleCount:', result.metal.triangleCount)
+        }
+        return result
+      }),
     // ITK bridge
     itkScanFolder: (folderPath) => ipcRenderer.invoke('imaging:itk-scan-folder', folderPath),
     itkLoadSeries: (folderPath, seriesUid) => ipcRenderer.invoke('imaging:itk-load-series', folderPath, seriesUid),
