@@ -3607,6 +3607,30 @@ function VtkJsBoneWindowViewerInner({
         </button>
       </div>
 
+      {/* ── 顶部中央：神经管显隐开关 ── */}
+      <div className="absolute left-1/2 top-2 z-20 -translate-x-1/2">
+        <button
+          type="button"
+          disabled={!ready}
+          onClick={() => {
+            const c = vtkRef.current
+            const cur = c?.canalTubes?.left?.actor?.getVisibility?.()
+            const nv = cur === false
+            setCanalVisible(nv)
+            Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(nv))
+            c?.renderWindow?.render?.()
+          }}
+          className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-all disabled:opacity-40 ${
+            canalVisible !== false
+              ? 'border-violet-500/60 bg-violet-900/80 text-violet-200 shadow-sm shadow-violet-900/50'
+              : 'border-gray-600/40 bg-gray-900/70 text-gray-400'
+          }`}
+        >
+          <span className={`inline-block h-2 w-2 rounded-full ${canalVisible !== false ? 'bg-violet-400 shadow-sm shadow-violet-400/60' : 'bg-gray-500'}`} />
+          🧠 神经管 {canalVisible !== false ? '●' : '○'}
+        </button>
+      </div>
+
       <button
         type="button"
         aria-label="显示或隐藏控制面板"
@@ -3699,17 +3723,6 @@ function VtkJsBoneWindowViewerInner({
                   ))}
                 </div>
                 <p className="mt-2 text-[11px] leading-relaxed text-gray-500">采样距离会结合当前 CBCT 体素间距自动计算；旋转时进入快速档，静止后恢复当前画质。</p>
-              </div>
-              <div className="mt-3 border-t border-gray-800 pt-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-[11px] font-medium text-gray-300">神经管</p>
-                    <p className="mt-0.5 text-[10px] text-gray-500">三维神经管道显示/隐藏</p>
-                  </div>
-                  <button type="button" disabled={!ready}
-                    onClick={() => { const c = vtkRef.current; const v = c?.canalTubes?.left?.actor?.getVisibility?.() !== false; const nv = !v; setCanalVisible(nv); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(nv)); c?.renderWindow?.render?.() }}
-                    className={`rounded px-2 py-1 text-[11px] disabled:opacity-40 ${canalVisible !== false ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{canalVisible !== false ? '显示' : '隐藏'}</button>
-                </div>
               </div>
               <div className="mt-3 border-t border-gray-800 pt-3">
                 <p className="text-[11px] font-medium text-gray-400">开窗方向</p>
