@@ -95,7 +95,19 @@ const CONTROL_POINT_HIT_TOLERANCE_CSS_PX = 10
 const CPR_OFFSET_WHEEL_STEP_MM = 0.5
 
 // Module-level cache for user-set axial index (persists across component remounts)
-let cachedAxialIndex: number | null = null
+// + localStorage for cross-restart persistence
+const AXIAL_INDEX_KEY = 'hhoyu_pano_axial_index'
+function loadCachedAxialIndex(): number | null {
+  try {
+    const v = localStorage.getItem(AXIAL_INDEX_KEY)
+    if (v !== null) return Math.max(0, Math.min(10000, Number(v)))
+  } catch {}
+  return null
+}
+function saveCachedAxialIndex(v: number) {
+  try { localStorage.setItem(AXIAL_INDEX_KEY, String(Math.round(v))) } catch {}
+}
+let cachedAxialIndex: number | null = loadCachedAxialIndex()
 const EMPTY_CANALS: Canals = {
   left: { side: 'left', points: [], visible: true, radius: 1.5 },
   right: { side: 'right', points: [], visible: true, radius: 1.5 },
@@ -1367,6 +1379,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
         : Math.round(sliceCount / 2)
       setAxialIndex(Math.max(0, Math.min(maxAxialIndex, saved?.axialIndex ?? cachedAxialIndex ?? initialZ)))
       cachedAxialIndex = saved?.axialIndex ?? cachedAxialIndex ?? null
+      if (cachedAxialIndex !== null) saveCachedAxialIndex(cachedAxialIndex)
       console.log('[DEBUG] arch info:', JSON.stringify({ proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted, cached: cachedAxialIndex }))
       ;(window as any).__archInfo = { proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted }
       // 骨密度辅助定位：有 saved 时以保存方案为初始值，但仍运行精修
@@ -2084,13 +2097,14 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
     })
     setNervePointFocus({ ...nervePointFocus, position })
     setAxialIndex(Math.max(0, Math.min(maxAxialIndex, sliceIndex)))
+    if (sliceIndex !== undefined) { cachedAxialIndex = sliceIndex; saveCachedAxialIndex(sliceIndex) }
     setDirty(true)
     return true
   }, [activeCanalSide, curve, maxAxialIndex, nervePointFocus, updateCanals])
 
   const changeAxialIndex = useCallback((delta: number) => {
     if (!delta) return
-    setAxialIndex(current => { const next = Math.max(0, Math.min(maxAxialIndex, current + delta)); cachedAxialIndex = next; return next })
+    setAxialIndex(current => { const next = Math.max(0, Math.min(maxAxialIndex, current + delta)); cachedAxialIndex = next; saveCachedAxialIndex(next); return next })
     setDirty(true)
   }, [maxAxialIndex])
 
@@ -2329,7 +2343,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
       const displayIndex = point.y * Math.max(0, sliceCount - 1) / Math.max(1, event.currentTarget.height - 1)
       const nextAxialIndex = Math.max(0, Math.min(maxAxialIndex, Math.round(sliceIndexFromCprDisplayIndex(displayIndex, series, sliceCount))))
       if (cprLocatorDraggingRef.current !== 'horizontal') setSelectedIndex(curveIndex)
-      if (cprLocatorDraggingRef.current !== 'vertical') setAxialIndex(nextAxialIndex)
+      if (cprLocatorDraggingRef.current !== 'vertical') { setAxialIndex(nextAxialIndex); cachedAxialIndex = nextAxialIndex; saveCachedAxialIndex(nextAxialIndex) }
       setDirty(true)
       return
     }
@@ -2592,7 +2606,7 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
           </div>
           <div className="flex items-center gap-2 border-t border-gray-800 px-3 py-2 text-xs text-gray-400">
             <span>轴位层</span>
-            <input type="range" min="0" max={maxAxialIndex} value={Math.min(axialIndex, maxAxialIndex)} onChange={event => { const v = Number(event.target.value); setAxialIndex(v); cachedAxialIndex = v; setDirty(true) }} className="min-w-0 flex-1 accent-cyan-500" />
+            <input type="range" min="0" max={maxAxialIndex} value={Math.min(axialIndex, maxAxialIndex)} onChange={event => { const v = Number(event.target.value); setAxialIndex(v); cachedAxialIndex = v; saveCachedAxialIndex(v); setDirty(true) }} className="min-w-0 flex-1 accent-cyan-500" />
             <span className="tabular-nums text-cyan-400">{axialIndex + 1}/{maxAxialIndex + 1}</span>
           </div>
         </section>
