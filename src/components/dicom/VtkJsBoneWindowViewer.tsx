@@ -49,12 +49,16 @@ import {
   deleteRoiEditVtkResources,
   intersectDisplayPointWithPlane,
   pickRoiHandle,
+  pickRoiRing,
+  ringIdToDragMode,
   roiHandleWorldPosition,
+  rotateAxesWorld,
   setRoiEditVisibility,
   updateRoiEditVtkResources,
   type RoiDragMode,
   type RoiEditVtkResources,
   type RoiHandleId,
+
 } from '../../imaging/roi/roi-edit-vtk'
 import { defaultOverlay, drawMedicalOverlay } from '../../imaging/screenshot/medical-overlay'
 import { Interactive3DErrorBoundary } from './Interactive3DErrorBoundary'
@@ -955,6 +959,7 @@ function VtkJsBoneWindowViewerInner({
   const meshActorRef = useRef<MeshActorResult | null>(null)
   const metalActorRef = useRef<any>(null)
   const [metalVisible, setMetalVisible] = useState(true)
+  const [canalVisible, setCanalVisible] = useState(true)
   const meshLifecycleRef = useRef<MeshLifecycleHandle>(createMeshLifecycle())
   const [meshStatus, setMeshStatus] = useState<'idle' | 'generating' | 'ready' | 'error'>('idle')
   const canalFrameRef = useRef(0)
@@ -3206,58 +3211,97 @@ function VtkJsBoneWindowViewerInner({
       if (!box || !roiEnabledRef.current || event.button !== 0) return
       const display = clientToVtkDisplay(apiWindow, event.clientX, event.clientY)
       if (!display) return
+
+      // Try to pick an arrow handle first
       const handle = pickRoiHandle(state.roiEdit, display, state.overlayRenderer)
-      if (!handle) return
-      const handleWorld = roiHandleWorldPosition(box, handle)
-      const axisIndex = handle === 'center' ? -1 : handle[0] === 'x' ? 0 : handle[0] === 'y' ? 1 : 2
-      const dragMode: RoiDragMode = handle === 'center' ? 'move' : axisIndex === 0 ? 'resize-x' : axisIndex === 1 ? 'resize-y' : 'resize-z'
-      const planeNormal = normalize(handle === 'center'
-        ? Array.from(state.renderer.getActiveCamera().getDirectionOfProjection()) as [number, number, number]
-        : [...box.axesWorld[axisIndex]] as [number, number, number])
-      const startWorld = intersectDisplayPointWithPlane(apiWindow, state.overlayRenderer, display, handleWorld, planeNormal)
-      if (!startWorld) return
+      if (handle) {
+        const handleWorld = roiHandleWorldPosition(box, handle)
+        const axisIndex = handle === 'center' ? -1 : handle[0] === 'x' ? 0 : handle[0] === 'y' ? 1 : 2
+        const dragMode: RoiDragMode = handle === 'center' ? 'move' : axisIndex === 0 ? 'resize-x' : axisIndex === 1 ? 'resize-y' : 'resize-z'
+        const planeNormal = normalize(handle === 'center'
+          ? Array.from(state.renderer.getActiveCamera().getDirectionOfProjection()) as [number, number, number]
+          : [...box.axesWorld[axisIndex]] as [number, number, number])
+        const startWorld = intersectDisplayPointWithPlane(apiWindow, state.overlayRenderer, display, handleWorld, planeNormal)
+        if (!startWorld) return
 
-      let resizeDirection: [number, number, number] | null = null
-      if (axisIndex >= 0) {
-        const sign = handle[1] === '+' ? 1 : -1
-        const outward = box.axesWorld[axisIndex].map(component => component * sign) as [number, number, number]
-        const projectedStart = apiWindow.worldToDisplay(...handleWorld, state.overlayRenderer)
-        const projectedEnd = apiWindow.worldToDisplay(
-          handleWorld[0] + outward[0] * 5,
-          handleWorld[1] + outward[1] * 5,
-          handleWorld[2] + outward[2] * 5,
-          state.overlayRenderer,
-        )
-        const dx = projectedEnd[0] - projectedStart[0]
-        const dy = projectedEnd[1] - projectedStart[1]
-        const displayLength = Math.hypot(dx, dy)
-        const probeDisplay: [number, number] = displayLength > 1e-5
-          ? [display[0] + dx / displayLength * 16, display[1] + dy / displayLength * 16]
-          : [display[0] + 16, display[1]]
-        const probeWorld = intersectDisplayPointWithPlane(apiWindow, state.overlayRenderer, probeDisplay, handleWorld, planeNormal)
-        if (probeWorld) resizeDirection = normalize(subtract(probeWorld, startWorld))
+        let resizeDirection: [number, number, number] | null = null
+        if (axisIndex >= 0) {
+          const sign = handle[1] === '+' ? 1 : -1
+          const outward = box.axesWorld[axisIndex].map(component => component * sign) as [number, number, number]
+          const projectedStart = apiWindow.worldToDisplay(...handleWorld, state.overlayRenderer)
+          const projectedEnd = apiWindow.worldToDisplay(
+            handleWorld[0] + outward[0] * 5,
+            handleWorld[1] + outward[1] * 5,
+            handleWorld[2] + outward[2] * 5,
+            state.overlayRenderer,
+          )
+          const dx = projectedEnd[0] - projectedStart[0]
+          const dy = projectedEnd[1] - projectedStart[1]
+          const displayLength = Math.hypot(dx, dy)
+          const probeDisplay: [number, number] = displayLength > 1e-5
+            ? [display[0] + dx / displayLength * 16, display[1] + dy / displayLength * 16]
+            : [display[0] + 16, display[1]]
+          const probeWorld = intersectDisplayPointWithPlane(apiWindow, state.overlayRenderer, probeDisplay, handleWorld, planeNormal)
+          if (probeWorld) resizeDirection = normalize(subtract(probeWorld, startWorld))
+        }
+
+        roiDragRef.current = {
+          pointerId: event.pointerId,
+          handle,
+          dragMode,
+          startBox: {
+            ...box,
+            centerWorld: [...box.centerWorld],
+            halfSizeWorld: [...box.halfSizeWorld],
+            axesWorld: box.axesWorld.map(axis => [...axis]) as RoiBox['axesWorld'],
+          },
+          planeOrigin: handleWorld,
+          planeNormal,
+          startWorld,
+          resizeDirection,
+        }
+        roiEditDebugRef.current = { editMode: true, activeHandle: handle, dragMode, isDragging: true }
+        element.setPointerCapture?.(event.pointerId)
+        element.style.cursor = 'grabbing'
+        syncGhostVisibility(state, true)
+        blockCameraInteraction(event)
+        return
       }
 
-      roiDragRef.current = {
-        pointerId: event.pointerId,
-        handle,
-        dragMode,
-        startBox: {
-          ...box,
-          centerWorld: [...box.centerWorld],
-          halfSizeWorld: [...box.halfSizeWorld],
-          axesWorld: box.axesWorld.map(axis => [...axis]) as RoiBox['axesWorld'],
-        },
-        planeOrigin: handleWorld,
-        planeNormal,
-        startWorld,
-        resizeDirection,
+      // No handle picked — try rotation rings
+      const ringId = pickRoiRing(state.roiEdit, display, state.overlayRenderer)
+      if (ringId) {
+        const dragMode = ringIdToDragMode(ringId)
+        if (!dragMode) return
+        // Normal of the rotation plane
+        let rotNormal: [number, number, number]
+        if (ringId === 'ring-xy') rotNormal = [...box.axesWorld[2]] as [number, number, number]      // Z axis
+        else if (ringId === 'ring-yz') rotNormal = [...box.axesWorld[0]] as [number, number, number] // X axis
+        else rotNormal = [...box.axesWorld[1]] as [number, number, number]                          // Y axis
+
+        const startWorld = intersectDisplayPointWithPlane(apiWindow, state.overlayRenderer, display, box.centerWorld, rotNormal)
+        if (!startWorld) return
+
+        roiDragRef.current = {
+          pointerId: event.pointerId,
+          handle: null,
+          dragMode,
+          startBox: {
+            ...box,
+            centerWorld: [...box.centerWorld],
+            halfSizeWorld: [...box.halfSizeWorld],
+            axesWorld: box.axesWorld.map(axis => [...axis]) as RoiBox['axesWorld'],
+          },
+          planeOrigin: box.centerWorld,
+          planeNormal: rotNormal,
+          startWorld,
+          resizeDirection: null,
+        }
+        roiEditDebugRef.current = { editMode: true, activeHandle: ringId, dragMode, isDragging: true }
+        element.setPointerCapture?.(event.pointerId)
+        element.style.cursor = 'grabbing'
+        blockCameraInteraction(event)
       }
-      roiEditDebugRef.current = { editMode: true, activeHandle: handle, dragMode, isDragging: true }
-      element.setPointerCapture?.(event.pointerId)
-      element.style.cursor = 'grabbing'
-      syncGhostVisibility(state, true)
-      blockCameraInteraction(event)
     }
 
     const onPointerMove = (event: PointerEvent) => {
@@ -3282,6 +3326,32 @@ function VtkJsBoneWindowViewerInner({
           drag.startBox.centerWorld[1] + delta[1],
           drag.startBox.centerWorld[2] + delta[2],
         ]
+      } else if (drag.dragMode === 'rotate-xy' || drag.dragMode === 'rotate-yz' || drag.dragMode === 'rotate-xz') {
+        // Rotation: compute angle around the plane normal
+        const center = drag.startBox.centerWorld
+        const toStart: [number, number, number] = [
+          drag.startWorld![0] - center[0],
+          drag.startWorld![1] - center[1],
+          drag.startWorld![2] - center[2],
+        ]
+        const toCurrent: [number, number, number] = [
+          currentWorld[0] - center[0],
+          currentWorld[1] - center[1],
+          currentWorld[2] - center[2],
+        ]
+        const n = drag.planeNormal
+        const dot = toStart[0] * toCurrent[0] + toStart[1] * toCurrent[1] + toStart[2] * toCurrent[2]
+        const cross: [number, number, number] = [
+          toStart[1] * toCurrent[2] - toStart[2] * toCurrent[1],
+          toStart[2] * toCurrent[0] - toStart[0] * toCurrent[2],
+          toStart[0] * toCurrent[1] - toStart[1] * toCurrent[0],
+        ]
+        const signedAngle = Math.atan2(
+          cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2],
+          dot,
+        )
+        const angleDeg = signedAngle * (180 / Math.PI)
+        next.axesWorld = rotateAxesWorld(drag.startBox.axesWorld, angleDeg, n)
       } else if (drag.resizeDirection) {
         const axisIndex = drag.dragMode === 'resize-x' ? 0 : drag.dragMode === 'resize-y' ? 1 : 2
         const signedDistance = delta[0] * drag.resizeDirection[0]
@@ -3631,6 +3701,17 @@ function VtkJsBoneWindowViewerInner({
                 <p className="mt-2 text-[11px] leading-relaxed text-gray-500">采样距离会结合当前 CBCT 体素间距自动计算；旋转时进入快速档，静止后恢复当前画质。</p>
               </div>
               <div className="mt-3 border-t border-gray-800 pt-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-medium text-gray-300">神经管</p>
+                    <p className="mt-0.5 text-[10px] text-gray-500">三维神经管道显示/隐藏</p>
+                  </div>
+                  <button type="button" disabled={!ready}
+                    onClick={() => { const c = vtkRef.current; const v = c?.canalTubes?.left?.actor?.getVisibility?.() !== false; const nv = !v; setCanalVisible(nv); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(nv)); c?.renderWindow?.render?.() }}
+                    className={`rounded px-2 py-1 text-[11px] disabled:opacity-40 ${canalVisible !== false ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{canalVisible !== false ? '显示' : '隐藏'}</button>
+                </div>
+              </div>
+              <div className="mt-3 border-t border-gray-800 pt-3">
                 <p className="text-[11px] font-medium text-gray-400">开窗方向</p>
                 <div className="mt-2 grid grid-cols-2 gap-1">
                   {DIRECTIONS.map(item => (
@@ -3701,6 +3782,17 @@ function VtkJsBoneWindowViewerInner({
                 ))}
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-gray-500">采样距离会结合当前 CBCT 体素间距自动计算；旋转时进入快速档，静止后恢复当前画质。</p>
+            </div>
+            <div className="mt-3 border-t border-gray-800 pt-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] font-medium text-gray-300">神经管</p>
+                  <p className="mt-0.5 text-[10px] text-gray-500">三维神经管道显示/隐藏</p>
+                </div>
+                <button type="button" disabled={!ready}
+                  onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }}
+                  className={`rounded px-2 py-1 text-[11px] disabled:opacity-40 ${canalVisible !== false ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{canalVisible !== false ? '显示' : '隐藏'}</button>
+              </div>
             </div>
             <div className="mt-3 border-t border-gray-800 pt-3">
               <p className="text-[11px] font-medium text-gray-400">开窗方向</p>
