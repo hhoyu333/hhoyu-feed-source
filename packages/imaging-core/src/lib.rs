@@ -138,6 +138,7 @@ pub struct LayeredMeshNapiResult {
     pub bone: NativeMeshPayload,
     pub metal: NativeMeshPayload,
     pub metrics_json: String,
+    pub airway: Option<NativeMeshPayload>,
 }
 
 /// Convert Vec<i32> (triangle indices) to binary Buffer of little-endian i32 bytes.
@@ -299,6 +300,7 @@ pub fn native_extract_auto_bone_mesh(
     keep_largest_components: Option<i32>,
     min_component_voxel_count: Option<i32>,
     metal_threshold: Option<f64>,
+    airway_threshold: Option<f64>,
 ) -> napi::Result<LayeredMeshNapiResult> {
     let volume = volume::get_volume(&handle_id)?;
     if volume.data.is_empty() {
@@ -525,6 +527,47 @@ pub fn native_extract_auto_bone_mesh(
         bounds: metal_bounds,
     };
 
+    // ── Channel 3: Airway (HU < airway_threshold, e.g. -500) ──
+    let airway = if let Some(aw_threshold) = airway_threshold.filter(|v| v.is_finite() && *v < 0.0) {
+        let aw_labels: Vec<u8> = volume.data.iter()
+            .map(|&value| if (value as f64) < aw_threshold { 1 } else { 0 })
+            .collect();
+        let aw_foreground = aw_labels.iter().filter(|&&v| v == 1).count();
+        println!("[Mesh Extraction] airway foreground voxels: {}", aw_foreground);
+        let aw_filtered = filter_channel(&aw_labels, Some(2), Some(4), Some(200), "airway")?;
+        if aw_filtered.iter().filter(|&&v| v == 1).count() > 0 {
+            let mut aw_result = mesh_export::extract_labelmap_mesh_ffi(
+                &aw_filtered,
+                [dx as i32, dy as i32, dz as i32],
+                [volume.spacing.0, volume.spacing.1, volume.spacing.2],
+                volume.origin,
+                volume.direction,
+                1,
+                2,
+            )?;
+            aw_result.metrics["source"] = serde_json::json!("airway-channel");
+            let aw_point_count = (aw_result.points.len() / 3) as u32;
+            let aw_triangle_count = (aw_result.polys.len() / 3) as u32;
+            let aw_bounds = compute_bounds_f32(&aw_result.points);
+            let aw_bytes = unsafe {
+                std::slice::from_raw_parts(aw_result.points.as_ptr() as *const u8, aw_result.points.len() * 4)
+            };
+            println!("[Mesh Extraction] airway mesh: {} pts, {} tris", aw_point_count, aw_triangle_count);
+            Some(NativeMeshPayload {
+                points: napi::bindgen_prelude::Buffer::from(aw_bytes.to_vec()),
+                polys: i32_polys_to_buffer(&aw_result.polys),
+                point_count: aw_point_count,
+                triangle_count: aw_triangle_count,
+                bounds: aw_bounds,
+            })
+        } else {
+            println!("[Mesh Extraction] airway mesh empty — skipping");
+            None
+        }
+    } else {
+        None
+    };
+
     let metrics_json = serde_json::to_string(&bone_result.metrics)
         .unwrap_or_else(|_| "{}".to_string());
 
@@ -534,7 +577,7 @@ pub fn native_extract_auto_bone_mesh(
         metal_point_count, metal_triangle_count);
     println!("[Mesh Native] metrics_json length: {}", metrics_json.len());
 
-    Ok(LayeredMeshNapiResult { bone, metal, metrics_json })
+    Ok(LayeredMeshNapiResult { bone, metal, metrics_json, airway })
 }
 
 #[napi]

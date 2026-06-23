@@ -1170,14 +1170,19 @@ export function registerImagingHandlers(): void {
     const minComponentVoxelCount = Math.max(0, Math.round(Number(options?.minComponentVoxelCount) || 0))
     const parsedMetalThreshold = Number(options?.metalThreshold)
     const metalThreshold = Number.isFinite(parsedMetalThreshold) ? parsedMetalThreshold : null
-    console.log('[Mesh IPC] main params', { threshold, metalThreshold, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount })
-    return serialImagingWorker.enqueue('extractAutoBoneMesh', [handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold]).then((result: any) => {
+    const parsedAirwayThreshold = Number(options?.airwayThreshold)
+    const airwayThreshold = Number.isFinite(parsedAirwayThreshold) ? parsedAirwayThreshold : null
+    console.log('[Mesh IPC] main params', { threshold, metalThreshold, airwayThreshold, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount })
+    return serialImagingWorker.enqueue('extractAutoBoneMesh', [handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold, airwayThreshold]).then((result: any) => {
       // Diagnostic: log new LayeredMeshResult structure
       if (result?.bone?.triangleCount) {
         console.log('[Mesh IPC] result bone triangleCount:', result.bone.triangleCount)
       }
       if (result?.metal?.triangleCount) {
         console.log('[Mesh IPC] result metal triangleCount:', result.metal.triangleCount)
+      }
+      if (result?.airway?.triangleCount) {
+        console.log('[Mesh IPC] result airway triangleCount:', result.airway.triangleCount)
       }
       if (result?.metrics?.metalMeshPoints) {
         console.log('[Mesh IPC] result metrics metalMeshPoints:', result.metrics.metalMeshPoints)

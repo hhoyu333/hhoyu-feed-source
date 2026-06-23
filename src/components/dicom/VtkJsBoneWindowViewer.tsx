@@ -66,6 +66,7 @@ import { defaultOverlay, drawMedicalOverlay } from '../../imaging/screenshot/med
 import { Interactive3DErrorBoundary } from './Interactive3DErrorBoundary'
 import { mountOrchestrator, unmountOrchestrator } from '../../imaging/state/clinical-orchestrator'
 import { updateClinicalState, getClinicalState } from '../../imaging/state/clinicalState'
+import { resolveVendorMeshPreset } from '../../services/dicom/vendorMeshPresets'
 
 // ── Mesh pipeline imports ──
 import { createMeshHook, type MeshHookApi } from '../../imaging/mesh/MeshExtractionHook'
@@ -165,6 +166,7 @@ type Series = {
   nativeRenderMetadata?: NativeVolumeInfo | null
   sliceCount?: number
   slices?: Array<{ fileId: string, fileUrl?: string, filePath?: string }>
+  manufacturer?: string
   metadata?: {
     rows?: number
     cols?: number
@@ -1412,13 +1414,17 @@ function VtkJsBoneWindowViewerInner({
         }
         setMeshStatusText('Native worker 正在生成临时骨分割并提取骨面…')
         const meshThreshold = 180
+        // 根据 DICOM 厂商选择预设参数
+        const vendorPreset = resolveVendorMeshPreset(series?.manufacturer)
+        console.info('[Mesh Extraction] vendor preset:', vendorPreset.label, 'from manufacturer:', series?.manufacturer)
         const meshCleanup = {
           threshold: meshThreshold,
           smoothingIterations: 20,
           cropMarginVoxel: 3,
           keepLargestComponents: 12,
           minComponentVoxelCount: 500,
-          metalThreshold: 2800,
+          metalThreshold: vendorPreset.metalThresholdHint,
+          airwayThreshold: vendorPreset.airwayThresholdHint,
         }
         console.info('[Mesh Extraction] bone params', meshCleanup)
         console.info('[Mesh IPC] renderer params', meshCleanup)
@@ -1566,6 +1572,32 @@ function VtkJsBoneWindowViewerInner({
       } else {
         console.info('[Mesh Layer] metal mesh not present (triangleCount=0)')
       }
+
+      // ── Airway mesh (cyan) ──
+      if (nativeResult?.airway?.triangleCount > 0) {
+        try {
+          const awPts = new Float32Array(nativeResult.airway.pointsBuffer)
+          const awPols = new Int32Array(nativeResult.airway.polysBuffer)
+          if (awPts.length === 0) throw new Error('airway pointsBuffer empty')
+          console.info('[Mesh Extraction] airway params: threshold=', meshCleanup.airwayThreshold)
+          const awResult = createMeshActorFromNative(awPts, awPols, {
+            preset: 'clinical', opacity: 0.85,
+          })
+          const awMbCheck = validateMeshBoundsInVolume(awResult.actor.getBounds(), state.imagingVolume.geometry, 0.5)
+          if (awMbCheck.pass) {
+            lm.addMesh('airway', awResult, state.renderer)
+            // Cyan color: RGBA(0, 250, 250) — matches CDX airway preset
+            awResult.actor.getProperty().setColor(0.0, 0.98, 0.98)
+            awResult.actor.getProperty().setOpacity(0.85)
+            console.info('[Mesh Layer] airway mesh added (cyan)')
+          }
+        } catch (e) {
+          console.warn('[Mesh Layer] airway mesh failed:', e)
+        }
+      } else {
+        console.info('[Mesh Layer] airway mesh not present (triangleCount=0 or threshold not set)')
+      }
+
       setMeshProgress(100)
 
       meshTruthCheck({

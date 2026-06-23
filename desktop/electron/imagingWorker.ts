@@ -87,10 +87,10 @@ const handlers: Record<string, Handler> = {
     )
   },
 
-  extractAutoBoneMesh: ([handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold]) => {
+  extractAutoBoneMesh: ([handleId, threshold, smoothingIterations, cropMarginVoxel, keepLargestComponents, minComponentVoxelCount, metalThreshold, airwayThreshold]) => {
     const native = mod.nativeExtractAutoBoneMesh(
       handleId, threshold, smoothingIterations, cropMarginVoxel,
-      keepLargestComponents, minComponentVoxelCount, metalThreshold,
+      keepLargestComponents, minComponentVoxelCount, metalThreshold, airwayThreshold,
     )
     // Guard: verify new LayeredMeshNapiResult format
     if (!native || !native.bone || !native.metal || typeof native.metrics_json !== 'string') {
@@ -159,14 +159,24 @@ const handlers: Record<string, Handler> = {
 
     console.log('[Mesh Worker] normalized metal triangleCount:', metal.triangleCount)
 
+    // Airway channel (optional)
+    let airway: LayeredMeshPayload | null = null
+    if (native.airway) {
+      airway = normalizePayload(native.airway)
+      console.log('[Mesh Worker] native airway:', native.airway.points.byteLength, 'bytes,',
+        native.airway.triangle_count, 'tris')
+    }
+
     const metrics = JSON.parse(native.metrics_json)
 
     // Collect all non-empty ArrayBuffers for transfer
     const transferables: ArrayBuffer[] = [bone.pointsBuffer, bone.polysBuffer]
     if (metal.pointsBuffer.byteLength > 0) transferables.push(metal.pointsBuffer)
     if (metal.polysBuffer.byteLength > 0) transferables.push(metal.polysBuffer)
+    if (airway?.pointsBuffer.byteLength ?? 0 > 0) transferables.push(airway!.pointsBuffer)
+    if (airway?.polysBuffer.byteLength ?? 0 > 0) transferables.push(airway!.polysBuffer)
 
-    return { bone, metal, metrics, _transferables: transferables }
+    return { bone, metal, airway, metrics, _transferables: transferables }
   },
 }
 
