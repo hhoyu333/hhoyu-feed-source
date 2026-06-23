@@ -213,6 +213,7 @@ export const VTK_VOLUME_MATERIAL_PRESETS: VtkVolumeMaterialPreset[] = [
 ]
 
 const PRESETS_BY_ID = Object.fromEntries(
+  VTK_VOLUME_MATERIAL_PRESETS.map(preset => [preset.id, preset]),
 ) as Record<VtkBoneWindowStyle, VtkVolumeMaterialPreset>
 
 // ── ID 归一化：BoneProfile（renderingProfiles.ts）→ VtkBoneWindowStyle ──
