@@ -3828,7 +3828,7 @@ function VtkJsBoneWindowViewerInner({
                   </div>
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {(Object.entries([['high','高清体绘制'],['balanced','平衡'],['performance','质量优先'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
+                  {(Object.entries([['high','高清体绘制'],['standard','平衡'],['screenshot','截图级'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
                     <button type="button" key={id} disabled={!ready} onClick={() => updateQuality(id as RenderQuality)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === id ? 'bg-gray-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                   ))}
                 </div>
@@ -3979,7 +3979,7 @@ function VtkJsBoneWindowViewerInner({
                 </div>
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                {(Object.entries([['high','高清体绘制'],['balanced','平衡'],['performance','质量优先'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
+                {(Object.entries([['high','高清体绘制'],['standard','平衡'],['screenshot','截图级'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
                   <button type="button" key={id} disabled={!ready} onClick={() => updateQuality(id as RenderQuality)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === id ? 'bg-gray-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                 ))}
               </div>
