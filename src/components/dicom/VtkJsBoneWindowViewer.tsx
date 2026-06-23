@@ -979,6 +979,7 @@ function VtkJsBoneWindowViewerInner({
   const metalActorRef = useRef<any>(null)
   const [metalVisible, setMetalVisible] = useState(true)
   const [canalVisible, setCanalVisible] = useState(true)
+  const [roiActive, setRoiActive] = useState(false)
   const meshLifecycleRef = useRef<MeshLifecycleHandle>(createMeshLifecycle())
   const [meshStatus, setMeshStatus] = useState<'idle' | 'generating' | 'ready' | 'error'>('idle')
   const canalFrameRef = useRef(0)
@@ -3147,6 +3148,7 @@ function VtkJsBoneWindowViewerInner({
           applyRoiTransparency(state.mapper, box, 0.08)
           roiBoxRef.current = box
           roiEnabledRef.current = true
+          setRoiActive(true)
           console.info('[VTK ROI] clinical roiBox on mount — clipping planes applied', box)
         }
       }
@@ -3164,6 +3166,7 @@ function VtkJsBoneWindowViewerInner({
         applyRoiTransparency(state.mapper, box, 0.08)
         roiBoxRef.current = box
         roiEnabledRef.current = true
+          setRoiActive(true)
         roiEditDebugRef.current = { editMode: true, activeHandle: null, dragMode: null, isDragging: false }
         updateRoiEditVtkResources(state.roiEdit, box, true)
         syncGhostVisibility(state, true)
@@ -3188,6 +3191,7 @@ function VtkJsBoneWindowViewerInner({
         clearRoiTransparency(state.mapper)
         roiBoxRef.current = null
         roiEnabledRef.current = false
+        setRoiActive(false)
         roiDragRef.current = null
         roiEditDebugRef.current = { editMode: false, activeHandle: null, dragMode: null, isDragging: false }
         setRoiEditVisibility(state.roiEdit, false)
@@ -3209,6 +3213,7 @@ function VtkJsBoneWindowViewerInner({
     applyRoiTransparency(state.mapper, box, 0.08)
     roiBoxRef.current = box
     roiEnabledRef.current = true
+          setRoiActive(true)
     console.info('[VTK ROI] deferred ROI applied (ready)', box)
   }, [ready])
 
@@ -3454,6 +3459,7 @@ function VtkJsBoneWindowViewerInner({
           applyRoiTransparency(state.mapper, normalized, 0.08)
           roiBoxRef.current = normalized
           roiEnabledRef.current = true
+          setRoiActive(true)
           roiEditDebugRef.current = { editMode: true, activeHandle: null, dragMode: null, isDragging: false }
           updateRoiEditVtkResources(state.roiEdit, normalized, true)
           syncGhostVisibility(state, true)
@@ -3461,6 +3467,7 @@ function VtkJsBoneWindowViewerInner({
           clearRoiTransparency(state.mapper)
           roiBoxRef.current = null
           roiEnabledRef.current = false
+        setRoiActive(false)
           roiEditDebugRef.current = { editMode: false, activeHandle: null, dragMode: null, isDragging: false }
           setRoiEditVisibility(state.roiEdit, false)
           syncGhostVisibility(state)
@@ -3733,6 +3740,85 @@ function VtkJsBoneWindowViewerInner({
                     <button type="button" key={id} disabled={!ready} onClick={() => updateFocusMode(id as FocusMode)} title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                   ))}
                 </div>
+                {/* 观察模式切换：全颌骨观察/局部观察 */}
+                <div className="mt-1.5 flex gap-1">
+                  <button type="button" disabled={!ready}
+                    onClick={() => {
+                      if (roiActive) {
+                        // 退出局部观察 → 全颌骨
+                        clearRoiTransparency(vtkRef.current?.mapper)
+                        roiBoxRef.current = null
+                        roiEnabledRef.current = false
+                        setRoiActive(false)
+                        roiDragRef.current = null
+                        focusModeRef.current = 'none'
+                        setFocusMode('none')
+                        clearBoxClipping(vtkRef.current)
+                        applyDepth(depthRef.current)
+                        vtkRef.current?.planeActor?.setVisibility?.(depthRef.current > 0)
+                        vtkRef.current?.roiEdit && setRoiEditVisibility(vtkRef.current.roiEdit, false)
+                        applyJawViewPreset('front')
+                        syncGhostVisibility(vtkRef.current)
+                        scheduleRender('roi-exit-full')
+                      }
+                    }}
+                    className={`rounded px-2.5 py-1.5 text-[11px] disabled:opacity-40 ${!roiActive ? 'bg-amber-700 text-white border border-amber-600' : 'bg-gray-900 text-gray-400 border border-gray-700'}`}
+                  >全颌骨观察</button>
+                  <button type="button" disabled={!ready}
+                    onClick={() => {
+                      const state = vtkRef.current
+                      if (!state?.imagingVolume) return
+                      if (roiActive) {
+                        // 退出局部观察
+                        clearRoiTransparency(state.mapper)
+                        roiBoxRef.current = null
+                        roiEnabledRef.current = false
+                        setRoiActive(false)
+                        roiDragRef.current = null
+                        focusModeRef.current = 'none'
+                        setFocusMode('none')
+                        clearBoxClipping(state)
+                        applyDepth(depthRef.current)
+                        state.planeActor?.setVisibility?.(depthRef.current > 0)
+                        state.roiEdit && setRoiEditVisibility(state.roiEdit, false)
+                        applyJawViewPreset('front')
+                        syncGhostVisibility(state)
+                        scheduleRender('roi-exit-full')
+                      } else {
+                        // 无 ROI 时：以当前焦点为中心创建局部观察区域
+                        const imageData = state.imagingVolume.renderData
+                        if (!imageData) return
+                        const center = getImageCenter(imageData)
+                        const bounds = state.renderer.getActiveCamera?.()?.getFocalPoint?.() || center
+                        const volBounds = getImageBounds(imageData)
+                        const roiBox = boundsAroundPoint(bounds, volBounds, 24)
+                        const box = {
+                          centerWorld: [
+                            (roiBox[0] + roiBox[1]) / 2,
+                            (roiBox[2] + roiBox[3]) / 2,
+                            (roiBox[4] + roiBox[5]) / 2,
+                          ],
+                          halfSizeWorld: [
+                            (roiBox[1] - roiBox[0]) / 2,
+                            (roiBox[3] - roiBox[2]) / 2,
+                            (roiBox[5] - roiBox[4]) / 2,
+                          ],
+                          axesWorld: [[1,0,0],[0,1,0],[0,0,1]] as RoiBox['axesWorld'],
+                          source: 'manual3d' as const,
+                          revision: 0,
+                        }
+                        applyRoiTransparency(state.mapper, box, 0.08)
+                        roiBoxRef.current = box
+                        roiEnabledRef.current = true
+                        setRoiActive(true)
+                        state.roiEdit && updateRoiEditVtkResources(state.roiEdit, box, true)
+                        syncGhostVisibility(state, true)
+                        scheduleRender('roi-enter-local')
+                      }
+                    }}
+                    className={`rounded px-2.5 py-1.5 text-[11px] disabled:opacity-40 ${roiActive ? 'bg-amber-700 text-white border border-amber-600' : 'bg-gray-900 text-gray-400 border border-gray-700'}`}
+                  >局部观察</button>
+                </div>
               </div>
               <div className="mt-3 border-t border-gray-800 pt-3">
                 <div className="flex items-center justify-between">
@@ -3804,6 +3890,85 @@ function VtkJsBoneWindowViewerInner({
                 {(Object.entries([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>)).map(([id, label]) => (
                   <button type="button" key={id} disabled={!ready} onClick={() => updateFocusMode(id as FocusMode)} title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                 ))}
+              </div>
+              {/* 观察模式切换：全颌骨观察/局部观察 */}
+              <div className="mt-1.5 flex gap-1">
+                <button type="button" disabled={!ready}
+                  onClick={() => {
+                    if (roiActive) {
+                      // 退出局部观察 → 全颌骨
+                      clearRoiTransparency(vtkRef.current?.mapper)
+                      roiBoxRef.current = null
+                      roiEnabledRef.current = false
+                      setRoiActive(false)
+                      roiDragRef.current = null
+                      focusModeRef.current = 'none'
+                      setFocusMode('none')
+                      clearBoxClipping(vtkRef.current)
+                      applyDepth(depthRef.current)
+                      vtkRef.current?.planeActor?.setVisibility?.(depthRef.current > 0)
+                      vtkRef.current?.roiEdit && setRoiEditVisibility(vtkRef.current.roiEdit, false)
+                      applyJawViewPreset('front')
+                      syncGhostVisibility(vtkRef.current)
+                      scheduleRender('roi-exit-full')
+                    }
+                  }}
+                  className={`rounded px-2.5 py-1.5 text-[11px] disabled:opacity-40 ${!roiActive ? 'bg-amber-700 text-white border border-amber-600' : 'bg-gray-900 text-gray-400 border border-gray-700'}`}
+                >全颌骨观察</button>
+                <button type="button" disabled={!ready}
+                  onClick={() => {
+                    const state = vtkRef.current
+                    if (!state?.imagingVolume) return
+                    if (roiActive) {
+                      // 退出局部观察
+                      clearRoiTransparency(state.mapper)
+                      roiBoxRef.current = null
+                      roiEnabledRef.current = false
+                      setRoiActive(false)
+                      roiDragRef.current = null
+                      focusModeRef.current = 'none'
+                      setFocusMode('none')
+                      clearBoxClipping(state)
+                      applyDepth(depthRef.current)
+                      state.planeActor?.setVisibility?.(depthRef.current > 0)
+                      state.roiEdit && setRoiEditVisibility(state.roiEdit, false)
+                      applyJawViewPreset('front')
+                      syncGhostVisibility(state)
+                      scheduleRender('roi-exit-full')
+                    } else {
+                      // 无 ROI 时：以当前焦点为中心创建局部观察区域
+                      const imageData = state.imagingVolume.renderData
+                      if (!imageData) return
+                      const center = getImageCenter(imageData)
+                      const bounds = state.renderer.getActiveCamera?.()?.getFocalPoint?.() || center
+                      const volBounds = getImageBounds(imageData)
+                      const roiBox = boundsAroundPoint(bounds, volBounds, 24)
+                      const box = {
+                        centerWorld: [
+                          (roiBox[0] + roiBox[1]) / 2,
+                          (roiBox[2] + roiBox[3]) / 2,
+                          (roiBox[4] + roiBox[5]) / 2,
+                        ],
+                        halfSizeWorld: [
+                          (roiBox[1] - roiBox[0]) / 2,
+                          (roiBox[3] - roiBox[2]) / 2,
+                          (roiBox[5] - roiBox[4]) / 2,
+                        ],
+                        axesWorld: [[1,0,0],[0,1,0],[0,0,1]] as RoiBox['axesWorld'],
+                        source: 'manual3d' as const,
+                        revision: 0,
+                      }
+                      applyRoiTransparency(state.mapper, box, 0.08)
+                      roiBoxRef.current = box
+                      roiEnabledRef.current = true
+                      setRoiActive(true)
+                      state.roiEdit && updateRoiEditVtkResources(state.roiEdit, box, true)
+                      syncGhostVisibility(state, true)
+                      scheduleRender('roi-enter-local')
+                    }
+                  }}
+                  className={`rounded px-2.5 py-1.5 text-[11px] disabled:opacity-40 ${roiActive ? 'bg-amber-700 text-white border border-amber-600' : 'bg-gray-900 text-gray-400 border border-gray-700'}`}
+                >局部观察</button>
               </div>
             </div>
             <div className="mt-3 border-t border-gray-800 pt-3">
