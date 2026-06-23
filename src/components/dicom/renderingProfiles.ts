@@ -117,6 +117,20 @@ const PROFILES: Record<BoneProfile, RenderingProfile> = {
     gradientOpacity: false, meshOpacity: 0.75, nerveOpacity: 0.90,
     ghostOpacity: 0.25, backgroundOpacity: 1.0,
   },
+  paperQuality: {
+    opacityPoints: BASE_OTF, colorPoints: BASE_CTF,
+    sampleDistance: 0.3, shade: true,
+    ambient: 0.14, diffuse: 0.92, specular: 0.32, specularPower: 52,
+    gradientOpacity: true, meshOpacity: 0.95, nerveOpacity: 1.0,
+    ghostOpacity: 0.08, backgroundOpacity: 1.0,
+  },
+  patientComm: {
+    opacityPoints: scaleOtf(BASE_OTF, 0.85), colorPoints: BASE_CTF,
+    sampleDistance: 0.5, shade: true,
+    ambient: 0.28, diffuse: 0.82, specular: 0.20, specularPower: 28,
+    gradientOpacity: true, meshOpacity: 0.90, nerveOpacity: 1.0,
+    ghostOpacity: 0.12, backgroundOpacity: 1.0,
+  },
 }
 
 export const QUALITY: Record<QualityProfile, { sampleDistance: number; label: string }> = {
