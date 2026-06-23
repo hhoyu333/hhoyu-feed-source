@@ -8,7 +8,8 @@ import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransf
 export type BoneProfile =
   | 'standardBone' | 'highDefinitionBone' | 'softCommunication'
   | 'ultraBone' | 'dentalBone' | 'densityPerspective'
-  | 'implantPlanning' | 'transparentBone' | 'soft'
+  | 'implantPlanning' | 'transparentBone'
+  | 'paperQuality' | 'patientComm'
 
 export type QualityProfile = 'fast' | 'standard' | 'high' | 'screenshot'
 

@@ -7,6 +7,8 @@ export type VtkBoneWindowStyle =
   | 'density-xray-communication'
   | 'implantPlanning'
   | 'transparentBone'
+  | 'paperQuality'
+  | 'patientComm'
 
 export type VtkScalarStats = {
   min: number
@@ -39,6 +41,9 @@ type VtkVolumeLighting = {
   computeNormalFromOpacity: boolean
   volumetricScatteringBlending: number
   globalIlluminationReach: number
+  localAmbientOcclusion?: boolean
+  laoKernelSize?: number
+  laoKernelRadius?: number
 }
 
 export type VtkVolumeMaterialPreset = {
@@ -61,13 +66,16 @@ export const VTK_VOLUME_MATERIAL_PRESETS: VtkVolumeMaterialPreset[] = [
     label: '标准骨窗',
     hint: '均衡显示颌骨轮廓、松质骨和牙体层次',
     lighting: {
-      ambient: 0.24,
-      diffuse: 0.8,
-      specular: 0.26,
-      specularPower: 36,
+      ambient: 0.14,
+      diffuse: 0.92,
+      specular: 0.32,
+      specularPower: 52,
       computeNormalFromOpacity: true,
-      volumetricScatteringBlending: 0.035,
-      globalIlluminationReach: 0.22,
+      volumetricScatteringBlending: 0.18,
+      globalIlluminationReach: 0.48,
+      localAmbientOcclusion: true,
+      laoKernelSize: 16,
+      laoKernelRadius: 3,
     },
   },
   {
@@ -93,7 +101,7 @@ export const VTK_VOLUME_MATERIAL_PRESETS: VtkVolumeMaterialPreset[] = [
       diffuse: 0.66,
       specular: 0.14,
       specularPower: 20,
-      computeNormalFromOpacity: false,
+      computeNormalFromOpacity: true,
       volumetricScatteringBlending: 0.08,
       globalIlluminationReach: 0.15,
     },
@@ -168,10 +176,43 @@ export const VTK_VOLUME_MATERIAL_PRESETS: VtkVolumeMaterialPreset[] = [
       globalIlluminationReach: 0.18,
     },
   },
+  {
+    id: 'paperQuality',
+    label: '论文截图',
+    hint: '高画质静态截图 — 骨皮质边界锐利，阴影逼真，适合论文图片和宣传材料',
+    lighting: {
+      ambient: 0.14,
+      diffuse: 0.92,
+      specular: 0.32,
+      specularPower: 52,
+      computeNormalFromOpacity: true,
+      volumetricScatteringBlending: 0.18,
+      globalIlluminationReach: 0.48,
+      localAmbientOcclusion: true,
+      laoKernelSize: 16,
+      laoKernelRadius: 3,
+    },
+  },
+  {
+    id: 'patientComm',
+    label: '医患沟通',
+    hint: '颌骨层次柔和，适合向患者解释病情，用于截图展示',
+    lighting: {
+      ambient: 0.28,
+      diffuse: 0.82,
+      specular: 0.20,
+      specularPower: 28,
+      computeNormalFromOpacity: true,
+      volumetricScatteringBlending: 0.24,
+      globalIlluminationReach: 0.36,
+      localAmbientOcclusion: true,
+      laoKernelSize: 12,
+      laoKernelRadius: 2,
+    },
+  },
 ]
 
 const PRESETS_BY_ID = Object.fromEntries(
-  VTK_VOLUME_MATERIAL_PRESETS.map(preset => [preset.id, preset]),
 ) as Record<VtkBoneWindowStyle, VtkVolumeMaterialPreset>
 
 // ── ID 归一化：BoneProfile（renderingProfiles.ts）→ VtkBoneWindowStyle ──
@@ -185,6 +226,8 @@ const BONE_PROFILE_TO_VTK_STYLE: Record<string, VtkBoneWindowStyle> = {
   dentalBone: 'dentalBone',
   implantPlanning: 'implantPlanning',
   transparentBone: 'transparentBone',
+  paperQuality: 'paperQuality',
+  patientComm: 'patientComm',
 }
 function resolveVtkStyle(style: string): VtkBoneWindowStyle {
   return BONE_PROFILE_TO_VTK_STYLE[style] || style as VtkBoneWindowStyle
@@ -437,6 +480,56 @@ function resolveTransfer(style: VtkBoneWindowStyle, stats: VtkScalarStats | null
         [stats.p995, 0.64],
       ]),
       gradient: [Math.max(14, range * 0.007), 0.56, Math.max(160, range * 0.045), 0.92] as [number, number, number, number],
+    }
+  }
+
+  if (style === 'paperQuality') {
+    return {
+      colors: orderedColorPoints([
+        [stats.p01, 0, 0, 0],
+        [stats.p55, 0.12, 0.05, 0.015],
+        [stats.p64, 0.36, 0.18, 0.055],
+        [stats.p72, 0.62, 0.36, 0.14],
+        [stats.p86, 0.84, 0.58, 0.28],
+        [stats.p94, 0.96, 0.78, 0.48],
+        [stats.p98, 1.0, 0.97, 0.88],
+        [stats.p995, 0.96, 0.97, 1.0],
+      ]),
+      opacity: orderedOpacityPoints([
+        [stats.p01, 0],
+        [stats.p72, 0],
+        [stats.p82, 0],
+        [stats.p86, 0.02],
+        [stats.p94, 0.40],
+        [stats.p98, 0.74],
+        [stats.p995, 0.91],
+      ]),
+      gradient: [Math.max(12, range * 0.006), 0.55, Math.max(150, range * 0.04), 1.0] as [number, number, number, number],
+    }
+  }
+
+  if (style === 'patientComm') {
+    return {
+      colors: orderedColorPoints([
+        [stats.p01, 0, 0, 0],
+        [stats.p55, 0.08, 0.04, 0.012],
+        [stats.p64, 0.28, 0.14, 0.04],
+        [stats.p72, 0.52, 0.28, 0.10],
+        [stats.p86, 0.78, 0.50, 0.22],
+        [stats.p94, 0.92, 0.72, 0.40],
+        [stats.p98, 0.98, 0.92, 0.80],
+        [stats.p995, 0.94, 0.96, 1.0],
+      ]),
+      opacity: orderedOpacityPoints([
+        [stats.p01, 0],
+        [stats.p72, 0],
+        [stats.p82, 0],
+        [stats.p86, 0.015],
+        [stats.p94, 0.28],
+        [stats.p98, 0.56],
+        [stats.p995, 0.72],
+      ]),
+      gradient: [Math.max(14, range * 0.007), 0.50, Math.max(160, range * 0.045), 0.92] as [number, number, number, number],
     }
   }
 

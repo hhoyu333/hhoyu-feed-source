@@ -622,6 +622,14 @@ function applyTransfer(
   property.setComputeNormalFromOpacity?.(lighting.computeNormalFromOpacity)
   property.setVolumetricScatteringBlending?.(lighting.volumetricScatteringBlending)
   property.setGlobalIlluminationReach?.(lighting.globalIlluminationReach)
+  // LAO
+  if (lighting.localAmbientOcclusion) {
+    property.setLocalAmbientOcclusion?.(true)
+    if (lighting.laoKernelSize !== undefined) property.setLAOKernelSize?.(lighting.laoKernelSize)
+    if (lighting.laoKernelRadius !== undefined) property.setLAOKernelRadius?.(lighting.laoKernelRadius)
+  } else {
+    property.setLocalAmbientOcclusion?.(false)
+  }
   property.setUseGradientOpacity(0, false)
   property.setGradientOpacityMinimumValue(0, material.gradient[0])
   property.setGradientOpacityMinimumOpacity(0, material.gradient[1])
@@ -668,6 +676,15 @@ function applyGhostTransfer(
   property.setComputeNormalFromOpacity?.(material.lighting.computeNormalFromOpacity)
   property.setVolumetricScatteringBlending?.(material.lighting.volumetricScatteringBlending)
   property.setGlobalIlluminationReach?.(material.lighting.globalIlluminationReach)
+  // LAO
+  const lightingLAO = material.lighting
+  if (lightingLAO.localAmbientOcclusion) {
+    property.setLocalAmbientOcclusion?.(true)
+    if (lightingLAO.laoKernelSize !== undefined) property.setLAOKernelSize?.(lightingLAO.laoKernelSize)
+    if (lightingLAO.laoKernelRadius !== undefined) property.setLAOKernelRadius?.(lightingLAO.laoKernelRadius)
+  } else {
+    property.setLocalAmbientOcclusion?.(false)
+  }
   property.setUseGradientOpacity(0, false)
   property.setGradientOpacityMinimumValue(0, material.gradient[0])
   property.setGradientOpacityMinimumOpacity(0, material.gradient[1])
@@ -2110,8 +2127,8 @@ function VtkJsBoneWindowViewerInner({
 
   // ── View mode → profile mapping (for mode-compact toolbars) ──
   const VIEW_MODE_PROFILES: Record<'clinical' | 'communication', BoneProfile> = {
-    clinical: 'standardBone',
-    communication: 'dentalBone',
+    clinical: 'paperQuality',
+    communication: 'patientComm',
   }
   const applyViewMode = useCallback((next: 'clinical' | 'communication') => {
     setViewMode(next)
