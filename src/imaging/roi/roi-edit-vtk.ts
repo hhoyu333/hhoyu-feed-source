@@ -106,10 +106,10 @@ export function createRoiEditVtkResources(renderer: any): RoiEditVtkResources {
     const dir = handleDirection(id)
     const arrow = vtkArrowSource.newInstance({
       tipResolution: 12,
-      tipRadius: 1.2,
-      tipLength: 1.2,
+      tipRadius: 0.6,
+      tipLength: 0.6,
       shaftResolution: 8,
-      shaftRadius: 0.3,
+      shaftRadius: 0.15,
       direction: dir,
     })
     const mapper = vtkMapper.newInstance()
@@ -170,7 +170,7 @@ export function updateRoiEditVtkResources(resources: RoiEditVtkResources, box: R
   resources.box.polyData.modified()
   resources.box.actor.setVisibility(visible)
 
-  const arrowScale = Math.max(5, Math.min(12, Math.min(...box.halfSizeWorld) * 1.0))
+  const arrowScale = Math.max(2.5, Math.min(6, Math.min(...box.halfSizeWorld) * 0.5))
   const centerRadius = Math.max(0.5, Math.min(1.5, Math.min(...box.halfSizeWorld) * 0.12))
   const cornerRadius = Math.max(0.4, Math.min(1.2, Math.min(...box.halfSizeWorld) * 0.1))
 
@@ -182,9 +182,9 @@ export function updateRoiEditVtkResources(resources: RoiEditVtkResources, box: R
     } else {
       const scaleFactor = arrowScale / 2.5
       handle.source.set({
-        tipRadius: 1.2 * scaleFactor,
-        tipLength: 1.2 * scaleFactor,
-        shaftRadius: 0.3 * scaleFactor,
+        tipRadius: 0.6 * scaleFactor,
+        tipLength: 0.6 * scaleFactor,
+        shaftRadius: 0.15 * scaleFactor,
       })
       // Offset arrow outward by half its length so base rests on face
       const dir = handleDirection(handle.id)

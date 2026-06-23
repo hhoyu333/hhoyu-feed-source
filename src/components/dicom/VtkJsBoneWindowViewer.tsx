@@ -3297,6 +3297,7 @@ function VtkJsBoneWindowViewerInner({
         element.setPointerCapture?.(event.pointerId)
         element.style.cursor = 'grabbing'
         blockCameraInteraction(event)
+        return
       }
     }
 
