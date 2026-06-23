@@ -982,6 +982,8 @@ function VtkJsBoneWindowViewerInner({
   const [style, setStyle] = useState<BoneProfile>('dentalBone')
   const [quality, setQuality] = useState<RenderQuality>(compact ? 'fast' : 'standard')
   const [jawViewPreset, setJawViewPreset] = useState<JawViewPreset | null>('front')
+  const setJawViewPresetRef = useRef(setJawViewPreset)
+  useEffect(() => { setJawViewPresetRef.current = setJawViewPreset }, [setJawViewPreset])
   const [viewMode, setViewMode] = useState<'clinical' | 'communication'>('clinical')
   const [ghostBoneEnabled, setGhostBoneEnabled] = useState(true)
   const [hardBoneMode, setHardBoneMode] = useState(false)
@@ -1398,7 +1400,7 @@ function VtkJsBoneWindowViewerInner({
           cropMarginVoxel: 3,
           keepLargestComponents: 12,
           minComponentVoxelCount: 500,
-          metalThreshold: 2000,
+          metalThreshold: 2800,
         }
         console.info('[Mesh Extraction] bone params', meshCleanup)
         console.info('[Mesh IPC] renderer params', meshCleanup)
@@ -1414,6 +1416,12 @@ function VtkJsBoneWindowViewerInner({
         console.info('[Mesh Extraction] native metrics:', JSON.stringify(nativeResult?.metrics))
         meshMetricsRef.current = nativeResult?.metrics || null
         ;(window as any).__meshMetrics = nativeResult?.metrics || null
+        // 金属体素为零警告
+        if (nativeResult?.metrics?.metalForegroundVoxels === 0) {
+          const msg = '[Mesh] 金属体素为零，植体可能未被正确识别。' +
+            `scalar_max=${nativeResult.metrics.scalarMax}, effectiveMetalThreshold=${nativeResult.metrics.adaptiveMetalThreshold}`
+          console.warn(msg)
+        }
       }
       // ── Support both old (MeshRefineNapiResult) and new (LayeredMeshResult) formats ──
       const isLayered = !!(nativeResult?.bone?.pointsBuffer && nativeResult?.bone?.polysBuffer)
@@ -3142,19 +3150,21 @@ function VtkJsBoneWindowViewerInner({
         roiEditDebugRef.current = { editMode: true, activeHandle: null, dragMode: null, isDragging: false }
         updateRoiEditVtkResources(state.roiEdit, box, true)
         syncGhostVisibility(state, true)
-        // Auto-focus camera on ROI center — 与"正面视角"按钮一致
+        // Auto-focus camera: 用颌骨整体中心，不用 ROI 局部中心（避免局部放大）
         if (autoFocus && state.renderer) {
           const cam = state.renderer.getActiveCamera?.()
           if (!cam) return
           const imageData = state.imagingVolume?.renderData
           if (!imageData) return
-          const [cx, cy, cz] = box.centerWorld
-          cam.setFocalPoint(cx, cy, cz)
+          const center = getImageCenter(imageData)
           const distance = getImageDiagonal(imageData) * 1.25
+          cam.setFocalPoint(...center)
           // 同 applyJawViewPreset('front') 公式：从正面(Y负方向)、略高于中心
-          cam.setPosition(cx, cy - distance, cz + distance * 0.08)
+          cam.setPosition(center[0], center[1] - distance, center[2] + distance * 0.08)
           cam.setViewUp(0, 0, 1)
           state.renderer.resetCameraClippingRange()
+          // 同步正面视角按钮高亮
+          setJawViewPresetRef.current?.('front')
         }
         scheduleRender('roi-apply')
       } else {

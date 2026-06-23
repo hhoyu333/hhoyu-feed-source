@@ -1383,7 +1383,8 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
       console.log('[DEBUG] arch info:', JSON.stringify({ proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted, cached: cachedAxialIndex }))
       ;(window as any).__archInfo = { proposalMethod: arch?.proposalMethod, confidence: arch?.confidence, points: arch?.points?.length, saved: !!saved, assisted }
       // 骨密度辅助定位：有 saved 时以保存方案为初始值，但仍运行精修
-      if (api) {
+      const hasSavedControls = Array.isArray(saved?.controls) && saved.controls.length >= 4
+      if (api && !hasSavedControls) {
         try {
           console.log('[DEBUG] Starting bone density centering, initialZ=', initialZ, 'controls count=', restoredControls.length)
           const slice = await api.getSlice(series.nativeHandleId!, 'axial', initialZ)
@@ -1459,7 +1460,8 @@ export default function PanoramicViewer({ series, onStatusChange, onError }: Pro
     const timer = window.setTimeout(() => {
       setLoading(true)
       onStatusChange('正在刷新牙弓 CPR...')
-      api.panoramicCompute(series.nativeHandleId!, curve, slabWidth, sliceCount, projectionMode, surfaceOffsetMm, crossSectionLineAngleDeg).then(panoramic => {
+      const CPR_OUTPUT_HEIGHT = 512
+      api.panoramicCompute(series.nativeHandleId!, curve, slabWidth, CPR_OUTPUT_HEIGHT, projectionMode, surfaceOffsetMm, crossSectionLineAngleDeg).then(panoramic => {
         if (request !== requestRef.current.cpr) return
         if (panoramic?.error || !panoramic?.data) throw new Error(panoramic?.error || '无法生成牙弓 CPR')
         setCprData(new Uint8ClampedArray(toBytes(panoramic.data)))

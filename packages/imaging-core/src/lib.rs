@@ -269,9 +269,8 @@ pub fn native_extract_auto_bone_mesh(
     let scalar_min = *volume.data.iter().min().unwrap_or(&0);
     let scalar_max = *volume.data.iter().max().unwrap_or(&0);
     let configured_metal = effective_metal_threshold;
-    // Adaptive metal: min(configured, scalar_max * 0.72), floor = max(bone+600, 1200)
+    // Adaptive metal: floor = max(bone+600, 1200), 不做上界压低以防植体阈值被压低到骨质范围
     let adaptive_metal = configured_metal
-        .min((scalar_max as f64) * 0.72)
         .max((effective_threshold + 600.0).max(1200.0));
     effective_metal_threshold = adaptive_metal;
     println!("[Mesh Extraction] scalar range min={} max={}", scalar_min, scalar_max);
