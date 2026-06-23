@@ -141,6 +141,58 @@ pub struct LayeredMeshNapiResult {
 }
 
 /// Convert Vec<i32> (triangle indices) to binary Buffer of little-endian i32 bytes.
+/// Otsu 阈值计算：从体数据采样中自动确定骨/软组织分割阈值
+fn otsu_threshold(samples: &[i16], num_bins: usize) -> f64 {
+    if samples.is_empty() {
+        return 200.0;
+    }
+    let min_val = *samples.iter().min().unwrap_or(&-1024) as f64;
+    let max_val = *samples.iter().max().unwrap_or(&3071) as f64;
+    if (max_val - min_val) < 1.0 {
+        return 200.0;
+    }
+    let bins = num_bins.max(32).min(1024);
+    let bin_width = (max_val - min_val) / bins as f64;
+    let mut hist = vec![0u64; bins];
+    for &v in samples {
+        let idx = ((v as f64 - min_val) / bin_width).floor() as usize;
+        if idx < bins {
+            hist[idx] += 1;
+        }
+    }
+    let total: u64 = hist.iter().sum();
+    if total == 0 {
+        return 200.0;
+    }
+    let _total_weight = total as f64;
+    // 最大化组间方差
+    let mut best_threshold = 200.0;
+    let mut best_variance = 0.0f64;
+    let mut sum_b = 0u64;  // 前景积分
+    let mut w_b = 0u64;    // 前景权重
+    let sum_total: u64 = hist.iter().enumerate().map(|(i, &c)| c * i as u64).sum();
+    for t in 0..bins.saturating_sub(1) {
+        w_b += hist[t];
+        if w_b == 0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f == 0 {
+            break;
+        }
+        sum_b += hist[t] * t as u64;
+        let mean_b = sum_b as f64 / w_b as f64;
+        let mean_f = (sum_total - sum_b) as f64 / w_f as f64;
+        let diff = mean_b - mean_f;
+        let variance = (w_b as f64) * (w_f as f64) * diff * diff;
+        if variance > best_variance {
+            best_variance = variance;
+            best_threshold = min_val + (t as f64 + 0.5) * bin_width;
+        }
+    }
+    best_threshold
+}
+
 fn i32_polys_to_buffer(polys: &[i32]) -> napi::bindgen_prelude::Buffer {
     if polys.is_empty() {
         return napi::bindgen_prelude::Buffer::from(vec![]);
@@ -253,6 +305,19 @@ pub fn native_extract_auto_bone_mesh(
         return Err(napi::Error::from_reason("volume is empty"));
     }
 
+    // ── 各向同性重采样：若 spacing 各向异性，重采样到最小间距 ──
+    let (sx, sy, sz) = volume.spacing;
+    let min_sp = sx.min(sy).min(sz);
+    let max_sp = sx.max(sy).max(sz);
+    let volume: std::sync::Arc<crate::volume::VolumeData> = if max_sp > 0.0 && max_sp / min_sp > 1.5 {
+        let resampled = volume.resample_isotropic(min_sp)?;
+        println!("[Mesh Extraction] isotropic resample: spacing ({},{},{}) → {} (all)", sx, sy, sz, min_sp);
+        std::sync::Arc::new(resampled)
+    } else {
+        println!("[Mesh Extraction] skip resample: spacing ({},{},{}) ratio={:.2}", sx, sy, sz, max_sp / min_sp.max(1e-6));
+        volume
+    };
+
     let mut effective_metal_threshold = metal_threshold.filter(|v| v.is_finite()).unwrap_or(2500.0);
     let effective_threshold = threshold.filter(|value| value.is_finite()).unwrap_or_else(|| {
         let step = (volume.data.len() / 500_000).max(1);
@@ -262,7 +327,18 @@ pub fn native_extract_auto_bone_mesh(
         let p20 = at(0.20);
         let p50 = at(0.50);
         let p95 = at(0.95);
-        (p50 + 0.45 * (p95 - p50)).max(p20)
+        let percentile_threshold = (p50 + 0.45 * (p95 - p50)).max(p20);
+        // Otsu 交叉验证：当百分位阈值与 Otsu 偏差超过 50% 时，取两者中值
+        let otsu_val = otsu_threshold(&sample, 256);
+        let avg = (percentile_threshold + otsu_val) / 2.0;
+        let diff_ratio = if avg > 1.0 { (percentile_threshold - otsu_val).abs() / avg } else { 0.0 };
+        if diff_ratio > 0.50 {
+            println!("[Mesh Extraction] threshold disparity: percentile={:.1} otsu={:.1} ratio={:.2} — using average={:.1}",
+                percentile_threshold, otsu_val, diff_ratio, avg);
+            avg
+        } else {
+            percentile_threshold
+        }
     });
 
     // ── Scalar range diagnostics ──

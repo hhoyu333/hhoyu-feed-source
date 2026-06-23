@@ -3602,7 +3602,7 @@ function VtkJsBoneWindowViewerInner({
                   if (!handleId) return
                   api.exportThresholdStl(handleId, {
                     threshold: 220,
-                    smoothingIterations: 12,
+                    smoothingIterations: 18,
                     decimationReduction: 0.3,
                     fileName: `${(series?.label || 'bone-surface').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]/g, '_')}.stl`,
                   })
