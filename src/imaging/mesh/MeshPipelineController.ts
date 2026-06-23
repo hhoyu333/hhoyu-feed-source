@@ -72,7 +72,7 @@ export function createMeshController(): MeshPipelineHandle {
     console.log('[MeshPipeline] decimation applied')
     console.log('[MeshPipeline] mesh ready:', {
       originalTris: result.stats.originalTriangles,
-      decimatedTris: result.stats.decimatedTriangles,
+      decimatedTris: result.stats.finalTriangles,
       durationMs: result.stats.durationMs,
     })
 
