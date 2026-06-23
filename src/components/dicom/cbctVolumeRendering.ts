@@ -445,33 +445,44 @@ export function applyCbctBlendMode(viewport: any, blendMode: CbctBlendMode) {
 
 export function applyCbctRenderingStyle(
   viewport: any,
-  style: CbctRenderingStyle | CbctRenderingStyleName,
+  style: CbctRenderingStyle = 'clinical',
+  quality: CbctRenderQuality = 'fine',
 ) {
-  // @dead-code: MPR removed — this function is no longer called.
-  // Retained for future reference. VTK.js calls guarded against HMR.
+  // Live: called by PanoramicViewer (全景 / 植入 3D) after the volume is set.
+  // Previously this body referenced undefined symbols (resolveTransferDefinition,
+  // property, quality) left over from the MPR removal, so every call threw and was
+  // swallowed by the catch — the panoramic/implant volume rendered with no transfer
+  // function. Reconstructed using the symbols that exist in this module. (S4)
   try {
-  const definition = resolveTransferDefinition(style)
-  const transfer = resolveAdaptiveTransferDefinition(style, definition, getVolumeScalarStats(viewport))
+    const definition = CBCT_RENDERING_STYLES[style] ?? CBCT_RENDERING_STYLES.clinical
+    const transfer = resolveAdaptiveTransferDefinition(style, definition, getVolumeScalarStats(viewport))
+    const property = viewport?.getDefaultActor?.()?.actor?.getProperty?.()
+    if (!property) {
+      if (import.meta.env.DEV) console.warn('[CBCT] applyCbctRenderingStyle: no volume property on viewport')
+      return
+    }
 
-  let colors: any, opacity: any
-  try { colors = vtkColorTransferFunction.newInstance() } catch { return }
-  try { opacity = vtkPiecewiseFunction.newInstance() } catch { return }
-  try { transfer.colors.forEach(([value, red, green, blue]) => { colors.addRGBPoint(value, red, green, blue) }) } catch {}
-  try { transfer.opacity.forEach(([value, alpha]) => { opacity.addPoint(value, alpha) }) } catch {}
+    let colors: any, opacity: any
+    try { colors = vtkColorTransferFunction.newInstance() } catch { return }
+    try { opacity = vtkPiecewiseFunction.newInstance() } catch { return }
+    try { transfer.colors.forEach(([value, red, green, blue]) => { colors.addRGBPoint(value, red, green, blue) }) } catch {}
+    try { transfer.opacity.forEach(([value, alpha]) => { opacity.addPoint(value, alpha) }) } catch {}
 
-  property.setRGBTransferFunction(0, colors)
-  property.setScalarOpacity(0, opacity)
-  property.setShade(true)
-  property.setAmbient(definition.ambient)
-  property.setDiffuse(definition.diffuse)
-  property.setSpecular(definition.specular)
-  property.setSpecularPower(definition.specularPower)
-  property.setUseGradientOpacity(0, true)
-  property.setGradientOpacityMinimumValue(0, transfer.gradient[0])
-  property.setGradientOpacityMinimumOpacity(0, transfer.gradient[1])
-  property.setGradientOpacityMaximumValue(0, transfer.gradient[2])
-  property.setGradientOpacityMaximumOpacity(0, transfer.gradient[3])
+    property.setRGBTransferFunction(0, colors)
+    property.setScalarOpacity(0, opacity)
+    property.setShade(true)
+    property.setAmbient(definition.ambient)
+    property.setDiffuse(definition.diffuse)
+    property.setSpecular(definition.specular)
+    property.setSpecularPower(definition.specularPower)
+    property.setUseGradientOpacity(0, true)
+    property.setGradientOpacityMinimumValue(0, transfer.gradient[0])
+    property.setGradientOpacityMinimumOpacity(0, transfer.gradient[1])
+    property.setGradientOpacityMaximumValue(0, transfer.gradient[2])
+    property.setGradientOpacityMaximumOpacity(0, transfer.gradient[3])
 
-  setCbctRenderQuality(viewport, style, quality)
-  } catch { /* dead code — MPR removed */ }
+    setCbctRenderQuality(viewport, style, quality)
+  } catch (e) {
+    if (import.meta.env.DEV) console.warn('[CBCT] applyCbctRenderingStyle failed:', e)
+  }
 }

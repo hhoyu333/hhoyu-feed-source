@@ -109,26 +109,29 @@ export function extractMesh(input: MeshExtractInput): MeshExtractResult {
   log.polysAfterMC = rawPolyData.getPolys?.()?.getNumberOfCells?.() ?? 0
   log.mcMs = Math.round(performance.now() - mcStarted)
 
-  // ── Phase 2: Normals ──
-  const normStarted = performance.now()
-  const normalsFilter = vtkPolyDataNormals.newInstance({
-    consistency: true, autoOrientNormals: true, computePointNormals: true,
-    computeCellNormals: false, splitting: true, featureAngle: config.featureAngle, flipNormals: false,
-  })
-  normalsFilter.setInputData(rawPolyData)
-  log.normMs = Math.round(performance.now() - normStarted)
-
-  // ── Phase 3: Smoothing ──
+  // ── Phase 2: Smoothing ──
+  // Must run BEFORE normals: WindowedSinc moves vertices, so normals computed
+  // earlier would no longer match the geometry and cause shading artifacts. (M4)
   const smoothStarted = performance.now()
   const smoother = vtkWindowedSincPolyDataFilter.newInstance({
     numberOfIterations: config.smoothIterations, passBand: config.passBand,
     boundarySmoothing: true, featureEdgeSmoothing: true, featureAngle: config.featureAngle,
     nonManifoldSmoothing: true, normalizeCoordinates: true,
   })
-  smoother.setInputConnection(normalsFilter.getOutputPort())
-  let polyData = smoother.getOutputData()
-  log.polysAfterSmooth = polyData.getPolys?.()?.getNumberOfCells?.() ?? 0
+  smoother.setInputData(rawPolyData)
+  const smoothedPolyData = smoother.getOutputData()
+  log.polysAfterSmooth = smoothedPolyData.getPolys?.()?.getNumberOfCells?.() ?? 0
   log.smoothMs = Math.round(performance.now() - smoothStarted)
+
+  // ── Phase 3: Normals (recomputed on the smoothed geometry) ──
+  const normStarted = performance.now()
+  const normalsFilter = vtkPolyDataNormals.newInstance({
+    consistency: true, autoOrientNormals: true, computePointNormals: true,
+    computeCellNormals: false, splitting: true, featureAngle: config.featureAngle, flipNormals: false,
+  })
+  normalsFilter.setInputData(smoothedPolyData)
+  let polyData = normalsFilter.getOutputData()
+  log.normMs = Math.round(performance.now() - normStarted)
 
   // ── Phase 4: Hole Filling ──
   log.holeFillingRequested = config.holeFilling

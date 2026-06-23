@@ -1038,6 +1038,14 @@ function VtkJsBoneWindowViewerInner({
   const imageIds = useMemo(() => createWadoImageIds(series?.slices) ?? [], [series?.slices])
   const nativeVolumeHandleId = series?.nativeRenderHandleId || series?.nativeHandleId || ''
 
+  // Latest-value ref for `series` so the heavy init effect can read fresh series
+  // data without depending on the object's identity. The effect is keyed on the
+  // meaningful identity (series?.id + imageIds + nativeVolumeHandleId) instead,
+  // so an ancestor re-creating the series object no longer tears down and
+  // rebuilds the whole VTK pipeline (volume reload + GPU re-upload). (S3)
+  const seriesRef = useRef(series)
+  seriesRef.current = series
+
   const shouldShowGhost = useCallback(() => (
     ghostBoneEnabledRef.current
     && (depthRef.current > 0 || focusModeRef.current !== 'none' || roiEnabledRef.current)
@@ -1403,6 +1411,19 @@ function VtkJsBoneWindowViewerInner({
       const imagingApi = window.electronAPI?.imaging as any
       setMeshProgress(20)
       let nativeResult: any
+      // Hoisted so the metal / airway mesh sections below (outside this if/else)
+      // can read the thresholds. Previously declared as a block-scoped const
+      // inside the else branch, which made `meshCleanup.metalThreshold` /
+      // `.airwayThreshold` throw ReferenceError and silently drop those layers.
+      let meshCleanup: {
+        threshold: number
+        smoothingIterations: number
+        cropMarginVoxel: number
+        keepLargestComponents: number
+        minComponentVoxelCount: number
+        metalThreshold?: number
+        airwayThreshold?: number
+      } | null = null
       if (entry?.binaryPath) {
         if (!imagingApi?.extractLabelmapMesh) throw new Error('桌面原生 Labelmap 网格接口不可用，请重新构建 imaging-core')
         setMeshStatusText('Native VTK 正在从已保存 Labelmap 提取骨面…')
@@ -1417,7 +1438,7 @@ function VtkJsBoneWindowViewerInner({
         // 根据 DICOM 厂商选择预设参数
         const vendorPreset = resolveVendorMeshPreset(series?.manufacturer)
         console.info('[Mesh Extraction] vendor preset:', vendorPreset.label, 'from manufacturer:', series?.manufacturer)
-        const meshCleanup = {
+        meshCleanup = {
           threshold: meshThreshold,
           smoothingIterations: 20,
           cropMarginVoxel: 3,
@@ -1551,7 +1572,7 @@ function VtkJsBoneWindowViewerInner({
           if (metalPts.length === 0) {
             throw new Error('[Mesh Layer] metal payload contract broken: triangleCount > 0 but pointsBuffer empty')
           }
-          console.info('[Mesh Extraction] metal params', { threshold: meshCleanup.metalThreshold, cropMarginVoxel: 2, keepLargestComponents: 16, minComponentVoxelCount: 50 })
+          console.info('[Mesh Extraction] metal params', { threshold: meshCleanup?.metalThreshold, cropMarginVoxel: 2, keepLargestComponents: 16, minComponentVoxelCount: 50 })
           const metalResult = createMeshActorFromNative(metalPts, metalPols, {
             preset: 'clinical', opacity: 1.0,
           })
@@ -1579,7 +1600,7 @@ function VtkJsBoneWindowViewerInner({
           const awPts = new Float32Array(nativeResult.airway.pointsBuffer)
           const awPols = new Int32Array(nativeResult.airway.polysBuffer)
           if (awPts.length === 0) throw new Error('airway pointsBuffer empty')
-          console.info('[Mesh Extraction] airway params: threshold=', meshCleanup.airwayThreshold)
+          console.info('[Mesh Extraction] airway params: threshold=', meshCleanup?.airwayThreshold)
           const awResult = createMeshActorFromNative(awPts, awPols, {
             preset: 'clinical', opacity: 0.85,
           })
@@ -2352,6 +2373,8 @@ function VtkJsBoneWindowViewerInner({
   }, [])
 
   useEffect(() => {
+    // Read fresh series via ref; effect is keyed on series?.id, not the object. (S3)
+    const series = seriesRef.current
     const element = containerRef.current
     const useNativeVolume = Boolean(nativeVolumeHandleId && window.electronAPI?.imaging?.getVolumeRawBuffer)
     if (!element) {
@@ -2846,6 +2869,15 @@ function VtkJsBoneWindowViewerInner({
       }
       const state = vtkRef.current
       if (state) {
+        // Release all extracted meshes (bone / metal / airway). They were added
+        // to state.renderer via meshLifecycleRef; without this they leak GPU
+        // buffers and leave dangling references when the renderer is rebuilt.
+        try { meshLifecycleRef.current.clearAllMeshes(state.renderer) } catch {}
+        meshActorRef.current = null
+        metalActorRef.current = null
+        // The new renderer (after rebuild) has no mesh; reset status to 'idle'
+        // so the auto-trigger effect re-extracts the bone surface (M1).
+        setMeshStatus('idle')
         ;(['left', 'right'] as const).forEach(side => {
           const tube = state.canalTubes[side]
           state.overlayRenderer.removeActor(tube.actor)
@@ -2894,7 +2926,7 @@ function VtkJsBoneWindowViewerInner({
       // Releasing here prematurely removes the volume before PanoramicViewer's
       // arch detection and CPR computation can use it.
     }
-  }, [applyCanalOverlay, compact, imageIds, nativeVolumeHandleId, onError, onStatusChange, resetCamera, scheduleRender, series, uid])
+  }, [applyCanalOverlay, compact, imageIds, nativeVolumeHandleId, onError, onStatusChange, resetCamera, scheduleRender, series?.id, uid])
 
   useEffect(() => {
     const onCanalChange = (event: Event) => {

@@ -101,7 +101,9 @@ export function createMeshController(): MeshPipelineHandle {
   }
 
   function clearCache(): void {
-    cache.clear()
+    // MeshCacheStore exposes invalidate(), not clear(). Calling cache.clear()
+    // threw "cache.clear is not a function" at runtime. (M3)
+    cache.invalidate()
   }
 
   return {
