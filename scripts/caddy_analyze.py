@@ -29,10 +29,6 @@ def is_bot(entry):
     uri = req.get('uri', '')
     ua = req.get('headers', {}).get('User-Agent', [''])[0].lower()
 
-    # Skip API calls
-    if uri.startswith('/api/'):
-        return True
-
     # Skip static assets
     for ext in STATIC_EXTS:
         if uri.lower().endswith(ext):
@@ -62,6 +58,7 @@ def parse_log(log_path, days):
     page_views = defaultdict(int)
     total_requests = 0
     total_page_views = 0
+    total_api_requests = 0
     all_ips = set()
 
     try:
@@ -99,6 +96,11 @@ def parse_log(log_path, days):
 
                 if is_bot(entry):
                     continue
+
+                # Count API requests separately
+                is_api = uri.startswith('/api/')
+                if is_api:
+                    total_api_requests += 1
 
                 # Only count GET requests as page views (skip POST/PUT/DELETE etc)
                 total_requests += 1
@@ -139,6 +141,7 @@ def parse_log(log_path, days):
         'daily': daily,
         'totalPageViews': total_page_views,
         'totalRequests': total_requests,
+        'totalApiRequests': total_api_requests,
         'topPages': top_pages,
         'allTimeIPs': len(all_ips)
     }
