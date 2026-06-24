@@ -65,12 +65,29 @@ export async function addLocalStlAsset(fsApi, asset) {
   return nextAsset
 }
 
+export async function addLocalCommunicationAsset(fsApi, asset) {
+  const current = await loadLocalStlAssets(fsApi)
+  const nextAsset = {
+    id: asset.id || `screenshot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    type: 'screenshot',
+    title: asset.title || 'CBCT 沟通截图',
+    createdAt: asset.createdAt || new Date().toISOString(),
+    localOnly: true,
+    ...asset,
+  }
+  const next = [nextAsset, ...current.filter(item => item.id !== nextAsset.id)]
+  await saveLocalStlAssets(fsApi, next)
+  window.dispatchEvent(new CustomEvent('hhoyu:local-assets-updated'))
+  return nextAsset
+}
+
 export async function removeLocalStlAsset(fsApi, assetId) {
   const current = await loadLocalStlAssets(fsApi)
   const asset = current.find(item => item.id === assetId)
   const next = current.filter(item => item.id !== assetId)
-  if (asset?.relativePath && fsApi?.removeFile) {
-    await fsApi.removeFile(asset.relativePath).catch(() => {})
+  const storedPath = asset?.relativePath || asset?.outputPath
+  if (storedPath && fsApi?.removeFile) {
+    await fsApi.removeFile(storedPath).catch(() => {})
   }
   await saveLocalStlAssets(fsApi, next)
   window.dispatchEvent(new CustomEvent('hhoyu:local-assets-updated'))

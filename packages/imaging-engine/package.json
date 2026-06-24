@@ -1,0 +1,15 @@
+{
+  "name": "@hhoyu/imaging-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HHOYU Imaging Engine — standalone worker for DICOM/MPR/CPR/3D computation",
+  "main": "./src/engine.ts",
+  "types": "./src/engine.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

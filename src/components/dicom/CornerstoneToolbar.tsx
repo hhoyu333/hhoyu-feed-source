@@ -1,9 +1,9 @@
 const TOOLS = [
-  { id: 'windowLevel', label: '窗宽窗位' },
-  { id: 'pan', label: '平移' },
-  { id: 'zoom', label: '缩放' },
-  { id: 'length', label: '长度测量' },
-  { id: 'angle', label: '角度测量' },
+  { id: 'windowLevel', label: '窗宽窗位', hint: '调节显示对比度 (快捷键 1/2/3)' },
+  { id: 'pan', label: '平移', hint: '拖动图像位置' },
+  { id: 'zoom', label: '缩放', hint: '放大/缩小视图' },
+  { id: 'length', label: '长度测量', hint: '测量两点距离' },
+  { id: 'angle', label: '角度测量', hint: '测量两线夹角' },
 ]
 
 type Props = {
@@ -22,6 +22,7 @@ export default function CornerstoneToolbar({ activeTool, disabled = false, onSel
           type="button"
           disabled={disabled}
           onClick={() => onSelectTool(tool.id)}
+          title={tool.hint}
           className={`h-8 px-3 rounded-md border transition-colors disabled:opacity-45 ${
             activeTool === tool.id
               ? 'bg-blue-600 border-blue-500 text-white'

@@ -1,0 +1,35 @@
+{
+  "name": "hhoyu-desktop",
+  "version": "1.0.0",
+  "description": "HHOYU Dental Imaging Client — 本地 CBCT/DICOM 工作站",
+  "author": "HHOYU",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "dev": "concurrently \"npm run dev:main\" \"npm run dev:renderer\"",
+    "dev:main": "tsc -p tsconfig.json && electron dist/main.js",
+    "dev:renderer": "cd .. && npx vite --host 127.0.0.1 --port 5332",
+    "build": "npm run build:main && npm run build:renderer",
+    "build:main": "tsc -p tsconfig.json",
+    "build:renderer": "cd .. && npx vite build",
+    "dist": "npm run build && electron-builder",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "build:imaging-core:win": "powershell -ExecutionPolicy Bypass -File ../packages/imaging-core/scripts/build-windows.ps1",
+    "dist:win:native": "npm run build:imaging-core:win && npm run dist:win",
+    "dist:mac:arm64": "npm run build && electron-builder --mac --arm64",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.17",
+    "electron-store": "^8.2.0",
+    "electron-updater": "^6.3.0"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "electron": "^33.4.0",
+    "electron-builder": "^25.1.0",
+    "typescript": "^5.7.0"
+  }
+}

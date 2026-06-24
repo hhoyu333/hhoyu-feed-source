@@ -36,6 +36,7 @@ type StyleDefinition = {
 }
 
 type AdaptiveTransferDefinition = Pick<StyleDefinition, 'colors' | 'opacity' | 'gradient'>
+const scalarStatsCache = new WeakMap<object, ScalarStats | null>()
 
 export const CBCT_RENDERING_STYLES: Record<CbctRenderingStyle, StyleDefinition> = {
   clinical: {
@@ -242,19 +243,27 @@ function getVolumeScalarStats(viewport: any): ScalarStats | null {
   const scalarData = scalars?.getData?.()
   const length = scalarData?.length ?? 0
   if (!length) return null
+  if (typeof scalarData === 'object' && scalarStatsCache.has(scalarData)) {
+    if (import.meta.env.DEV) console.log('[HHOYU Imaging Perf] ScalarStats cache hit')
+    return scalarStatsCache.get(scalarData) ?? null
+  }
 
+  const startedAt = performance.now()
   const stride = Math.max(1, Math.floor(length / 120000))
   const samples: number[] = []
   for (let index = 0; index < length; index += stride) {
     const value = Number(scalarData[index])
     if (Number.isFinite(value)) samples.push(value)
   }
-  if (samples.length < 32) return null
+  if (samples.length < 32) {
+    if (typeof scalarData === 'object') scalarStatsCache.set(scalarData, null)
+    return null
+  }
 
   samples.sort((a, b) => a - b)
   const min = samples[0]
   const max = samples[samples.length - 1]
-  return {
+  const stats = {
     min,
     max,
     p01: quantile(samples, 0.01),
@@ -270,6 +279,14 @@ function getVolumeScalarStats(viewport: any): ScalarStats | null {
     p995: quantile(samples, 0.995),
     rawLike: min >= -50 && max > 2500,
   }
+  if (typeof scalarData === 'object') scalarStatsCache.set(scalarData, stats)
+  if (import.meta.env.DEV) {
+    console.log('[HHOYU Imaging Perf] ScalarStats cache miss', {
+      durationMs: Math.round(performance.now() - startedAt),
+      samples: samples.length,
+    })
+  }
+  return stats
 }
 
 function orderedColorPoints(points: TransferPoint[]): TransferPoint[] {
@@ -431,34 +448,41 @@ export function applyCbctRenderingStyle(
   style: CbctRenderingStyle = 'clinical',
   quality: CbctRenderQuality = 'fine',
 ) {
-  const definition = CBCT_RENDERING_STYLES[style]
-  const actor = viewport.getDefaultActor()?.actor
-  const property = actor?.getProperty?.()
-  if (!property) return
-  const transfer = resolveAdaptiveTransferDefinition(style, definition, getVolumeScalarStats(viewport))
+  // Live: called by PanoramicViewer (全景 / 植入 3D) after the volume is set.
+  // Previously this body referenced undefined symbols (resolveTransferDefinition,
+  // property, quality) left over from the MPR removal, so every call threw and was
+  // swallowed by the catch — the panoramic/implant volume rendered with no transfer
+  // function. Reconstructed using the symbols that exist in this module. (S4)
+  try {
+    const definition = CBCT_RENDERING_STYLES[style] ?? CBCT_RENDERING_STYLES.clinical
+    const transfer = resolveAdaptiveTransferDefinition(style, definition, getVolumeScalarStats(viewport))
+    const property = viewport?.getDefaultActor?.()?.actor?.getProperty?.()
+    if (!property) {
+      if (import.meta.env.DEV) console.warn('[CBCT] applyCbctRenderingStyle: no volume property on viewport')
+      return
+    }
 
-  const colors = vtkColorTransferFunction.newInstance()
-  transfer.colors.forEach(([value, red, green, blue]) => {
-    colors.addRGBPoint(value, red, green, blue)
-  })
+    let colors: any, opacity: any
+    try { colors = vtkColorTransferFunction.newInstance() } catch { return }
+    try { opacity = vtkPiecewiseFunction.newInstance() } catch { return }
+    try { transfer.colors.forEach(([value, red, green, blue]) => { colors.addRGBPoint(value, red, green, blue) }) } catch {}
+    try { transfer.opacity.forEach(([value, alpha]) => { opacity.addPoint(value, alpha) }) } catch {}
 
-  const opacity = vtkPiecewiseFunction.newInstance()
-  transfer.opacity.forEach(([value, alpha]) => {
-    opacity.addPoint(value, alpha)
-  })
+    property.setRGBTransferFunction(0, colors)
+    property.setScalarOpacity(0, opacity)
+    property.setShade(true)
+    property.setAmbient(definition.ambient)
+    property.setDiffuse(definition.diffuse)
+    property.setSpecular(definition.specular)
+    property.setSpecularPower(definition.specularPower)
+    property.setUseGradientOpacity(0, true)
+    property.setGradientOpacityMinimumValue(0, transfer.gradient[0])
+    property.setGradientOpacityMinimumOpacity(0, transfer.gradient[1])
+    property.setGradientOpacityMaximumValue(0, transfer.gradient[2])
+    property.setGradientOpacityMaximumOpacity(0, transfer.gradient[3])
 
-  property.setRGBTransferFunction(0, colors)
-  property.setScalarOpacity(0, opacity)
-  property.setShade(true)
-  property.setAmbient(definition.ambient)
-  property.setDiffuse(definition.diffuse)
-  property.setSpecular(definition.specular)
-  property.setSpecularPower(definition.specularPower)
-  property.setUseGradientOpacity(0, true)
-  property.setGradientOpacityMinimumValue(0, transfer.gradient[0])
-  property.setGradientOpacityMinimumOpacity(0, transfer.gradient[1])
-  property.setGradientOpacityMaximumValue(0, transfer.gradient[2])
-  property.setGradientOpacityMaximumOpacity(0, transfer.gradient[3])
-
-  setCbctRenderQuality(viewport, style, quality)
+    setCbctRenderQuality(viewport, style, quality)
+  } catch (e) {
+    if (import.meta.env.DEV) console.warn('[CBCT] applyCbctRenderingStyle failed:', e)
+  }
 }

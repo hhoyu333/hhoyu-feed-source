@@ -6,19 +6,148 @@ import DicomUploader from '../../components/dicom/DicomUploader.jsx'
 import DicomMetadataPanel from '../../components/dicom/DicomMetadataPanel.jsx'
 import Dicom3DPreview from '../../components/dicom/Dicom3DPreview.jsx'
 import CpuNativeViewer from '../../components/dicom/CpuNativeViewer.jsx'
+import { addLocalCommunicationAsset } from '../../services/dicom/localStlAssets.js'
 import CornerstoneViewportLayout from '../../components/dicom/CornerstoneViewportLayout.tsx'
+import { evictNativeImagingVolumeCache } from '../../components/dicom/VtkJsBoneWindowViewer.tsx'
 import AIDicomCasePanel from '../../components/dicom/AIDicomCasePanel.tsx'
 import { createIsotropicPlan, loadCbctDevicePresets, resolveCbctDevicePreset } from '../../services/dicom/cbctDevicePresets.js'
 
 const clamp01 = value => Math.max(0, Math.min(1, value))
 
-function dataUrlToBlob(dataUrl) {
-  const [header, base64] = dataUrl.split(',')
-  const mime = header.match(/data:(.*?);base64/)?.[1] || 'image/png'
-  const binary = atob(base64 || '')
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return new Blob([bytes], { type: mime })
+function formatDicomPatientName(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  return raw
+    .split('=')
+    .find(Boolean)
+    ?.split('^')
+    .filter(Boolean)
+    .join(' ')
+    .trim() || raw.replace(/\^+/g, ' ').trim()
+}
+
+function shortCheckIdentifier(item, index = 0) {
+  const value = String(
+    item?.patientId
+    || item?.studyInstanceUid
+    || item?.seriesInstanceUid
+    || item?.seriesDescription
+    || '',
+  ).trim()
+  if (!value) return `检查 ${index + 1}`
+  const parts = value.replace(/^local-(?:name|patient|folder)-/, '').split(/[._-]/).filter(Boolean)
+  return `检查 ${parts.slice(-2).join('.') || value}`
+}
+
+function patientGroupKey(item, index = 0) {
+  const patientId = String(item?.patientId || '').trim()
+  const patientName = formatDicomPatientName(item?.patientName)
+  const studyUid = String(item?.studyInstanceUid || '').trim()
+  const seriesUid = String(item?.seriesInstanceUid || '').trim()
+  if (patientId || patientName) return `patient:${patientId || patientName}:${studyUid || seriesUid || index}`
+  if (studyUid) return `study:${studyUid}`
+  if (seriesUid) return `series:${seriesUid}`
+  return `unknown:${index}`
+}
+
+function summarizePatientGroups(seriesList = []) {
+  const map = new Map()
+  seriesList.forEach((item, index) => {
+    const key = patientGroupKey(item, index)
+    const patientName = formatDicomPatientName(item?.patientName)
+    const existing = map.get(key) || {
+      key,
+      label: patientName || item?.patientId || item?.studyDescription || item?.seriesDescription || shortCheckIdentifier(item, map.size),
+      patientName,
+      patientId: item?.patientId || '',
+      studyDate: item?.studyDate || '',
+      studyDescription: item?.studyDescription || '',
+      seriesCount: 0,
+      sliceCount: 0,
+    }
+    existing.seriesCount += 1
+    existing.sliceCount += Number(item?.sliceCount || item?.filePaths?.length || item?.slices?.length || 0)
+    if (!existing.patientName && patientName) existing.patientName = patientName
+    if (!existing.patientId && item?.patientId) existing.patientId = item.patientId
+    if (!existing.studyDate && item?.studyDate) existing.studyDate = item.studyDate
+    if (!existing.studyDescription && item?.studyDescription) existing.studyDescription = item.studyDescription
+    map.set(key, existing)
+  })
+  return [...map.values()]
+}
+
+function createSeriesDescriptor(source, index) {
+  const filePaths = source.filePaths || source.slices?.map(slice => slice.path).filter(Boolean) || []
+  const sliceCount = Number(source.sliceCount || filePaths.length || 0)
+  return {
+    id: source.seriesInstanceUid || `local-series-${index + 1}`,
+    label: source.seriesDescription || source.modality || `Series ${index + 1}`,
+    nativeHandleId: '',
+    nativeRenderHandleId: '',
+    nativeRenderMetadata: null,
+    isotropicPlan: null,
+    metadata: {
+      modality: source.modality || 'CT',
+      patientName: formatDicomPatientName(source.patientName) || source.patientName || '',
+      patientId: source.patientId || '',
+      studyDate: source.studyDate || '',
+      seriesDescription: source.seriesDescription || '',
+      rows: source.rows || 512,
+      cols: source.columns || 512,
+      bitsAllocated: source.bitsAllocated || 16,
+      pixelSpacing: source.pixelSpacing || [1, 1],
+      sliceThickness: source.sliceThickness || 1,
+      origin: [0, 0, 0],
+      direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      isotropicSpacing: '将在打开序列时准备',
+    },
+    sliceCount,
+    slices: filePaths.map((filePath, sliceIndex) => ({ fileId: `s${sliceIndex}`, filePath })),
+    nativeLoaded: false,
+    _nativeSource: source,
+    _blobUrls: [],
+  }
+}
+
+function nativeSeriesHandles(series) {
+  return [...new Set([series?.nativeHandleId, series?.nativeRenderHandleId].filter(Boolean))]
+}
+
+function unloadSeriesDescriptor(series) {
+  if (!series) return series
+  const source = series._nativeSource
+  const descriptor = source ? createSeriesDescriptor(source, 0) : series
+  return {
+    ...descriptor,
+    id: series.id,
+    label: series.label,
+    metadata: { ...descriptor.metadata, ...series.metadata, isotropicSpacing: '将在打开序列时准备' },
+    nativeHandleId: '',
+    nativeRenderHandleId: '',
+    nativeRenderMetadata: null,
+    isotropicPlan: null,
+    nativeLoaded: false,
+    _nativeSource: source,
+    _blobUrls: [],
+  }
+}
+
+function canvasToBlob(canvas, type = 'image/png', quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (blob) resolve(blob)
+      else reject(new Error('无法生成截图文件'))
+    }, type, quality)
+  })
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('无法读取截图'))
+    reader.readAsDataURL(blob)
+  })
 }
 
 export default function DesktopDicomPage() {
@@ -32,7 +161,7 @@ export default function DesktopDicomPage() {
   const [selectedSeriesIndex, setSelectedSeriesIndex] = useState(0)
   const [sliceIndex, setSliceIndex] = useState(0)
   const [volumeStatus, setVolumeStatus] = useState('')
-  const [viewerMode, setViewerMode] = useState('cornerstoneMpr')
+  const [viewerMode, setViewerMode] = useState('panoramic')
   const [annotations, setAnnotations] = useState([])
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelTab, setPanelTab] = useState('study')
@@ -40,32 +169,171 @@ export default function DesktopDicomPage() {
   const captureViewportRef = useRef(null)
   const communicationScreenshotImageRef = useRef(null)
   const communicationScreenshotDragRef = useRef(null)
+  const communicationScreenshotUrlRef = useRef('')
+  const blobUrlsRef = useRef([]) // Track blob URLs for cleanup
+  const activeNativeHandlesRef = useRef(new Set())
+  const cbctDevicePresetsRef = useRef(null)
+  const seriesSelectionRequestRef = useRef(0)
+  const viewportPresetRef = useRef(null) // For keyboard WW/WL preset switching
+
+  // ── Keyboard shortcuts ──
+  useEffect(() => {
+    const handler = (e) => {
+      // Ctrl+S / Cmd+S: capture screenshot
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault()
+        captureViewportRef.current?.()
+        return
+      }
+      // 1/2/3: Window level presets
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const presets = {
+          '1': { center: 600, width: 1600 },    // 骨窗
+          '2': { center: 40, width: 400 },       // 软组织
+          '3': { center: -700, width: 1500 },    // 肺窗
+        }
+        const preset = presets[e.key]
+        if (preset && viewportPresetRef.current) {
+          e.preventDefault()
+          viewportPresetRef.current(preset.center, preset.width)
+        }
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [])
   // ── Local load (Electron, Rust native) ──
   const [localHandleId, setLocalHandleId] = useState('')
   const [communicationScreenshot, setCommunicationScreenshot] = useState(null)
   const [communicationScreenshotSelection, setCommunicationScreenshotSelection] = useState(null)
   const isElectron = true
   const [folderPath, setFolderPath] = useState('')
+  const [patientGroups, setPatientGroups] = useState([])
+  const [selectedPatientKey, setSelectedPatientKey] = useState('')
+
+  const releaseNativeHandles = useCallback(async handles => {
+    const api = window.electronAPI?.imaging
+    const uniqueHandles = [...new Set(handles)].filter(Boolean)
+    evictNativeImagingVolumeCache(uniqueHandles)
+    if (api?.releaseVolume) {
+      await Promise.allSettled(uniqueHandles.map(handleId => api.releaseVolume(handleId)))
+    }
+    uniqueHandles.forEach(handleId => activeNativeHandlesRef.current.delete(handleId))
+  }, [])
+
+  const releaseActiveNativeVolumes = useCallback(async () => {
+    await releaseNativeHandles([...activeNativeHandlesRef.current])
+  }, [releaseNativeHandles])
+
+  const closeCommunicationScreenshot = useCallback(() => {
+    if (communicationScreenshotUrlRef.current) {
+      URL.revokeObjectURL(communicationScreenshotUrlRef.current)
+      communicationScreenshotUrlRef.current = ''
+    }
+    setCommunicationScreenshot(null)
+    setCommunicationScreenshotSelection(null)
+  }, [])
+
+  useEffect(() => () => {
+    const api = window.electronAPI?.imaging
+    evictNativeImagingVolumeCache(activeNativeHandlesRef.current)
+    activeNativeHandlesRef.current.forEach(handleId => {
+      api?.releaseVolume?.(handleId).catch(() => {})
+    })
+    activeNativeHandlesRef.current.clear()
+    blobUrlsRef.current.forEach(url => {
+      try { URL.revokeObjectURL(url) } catch {}
+    })
+    blobUrlsRef.current = []
+    if (communicationScreenshotUrlRef.current) {
+      URL.revokeObjectURL(communicationScreenshotUrlRef.current)
+      communicationScreenshotUrlRef.current = ''
+    }
+  }, [])
 
   const series = result?.series || []
   const selectedSeries = series[selectedSeriesIndex] || null
   const metadata = selectedSeries?.metadata || null
+  const renderPatientPicker = () => patientGroups.length > 1 ? (
+    <section className="border-b border-gray-200 p-4 dark:border-gray-800">
+      <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">选择患者 / 检查</h2>
+      <p className="mt-1 text-xs leading-relaxed text-amber-600 dark:text-amber-300">
+        当前文件夹包含多组 CBCT，单击选择，双击直接打开，避免把不同患者混在一起。
+      </p>
+      <div className="mt-3 space-y-2">
+        {patientGroups.map(group => (
+          <button
+            key={group.key}
+            type="button"
+            onClick={() => {
+              seriesSelectionRequestRef.current += 1
+              releaseActiveNativeVolumes().catch(() => {})
+              blobUrlsRef.current.forEach(url => { try { URL.revokeObjectURL(url) } catch {} })
+              blobUrlsRef.current = []
+              setSelectedPatientKey(group.key)
+              setResult(null)
+              setStatus(`已选择：${group.label}，双击卡片可直接打开`)
+            }}
+            onDoubleClick={() => {
+              setSelectedPatientKey(group.key)
+              handleLoad(group.key)
+            }}
+            className={`w-full rounded-lg border px-3 py-3 text-left text-xs transition-colors ${
+              selectedPatientKey === group.key
+                ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200'
+                : 'border-gray-200 text-gray-500 hover:bg-gray-50 dark:border-gray-800 dark:text-gray-400 dark:hover:bg-gray-900'
+            }`}
+          >
+            <span className="block truncate text-sm font-medium text-gray-900 dark:text-gray-100">
+              {group.patientName ? `患者：${group.patientName}` : `姓名未提供 · ${group.label}`}
+            </span>
+            <span className="mt-1 block">
+              {group.patientId ? `ID: ${group.patientId} · ` : ''}{group.sliceCount} 层 · {group.seriesCount} 序列
+            </span>
+            <span className="mt-1 block text-amber-500 dark:text-amber-300">双击打开此检查</span>
+            {(group.studyDate || group.studyDescription) && (
+              <span className="mt-1 block truncate text-gray-400">{group.studyDate || ''} {group.studyDescription || ''}</span>
+            )}
+          </button>
+        ))}
+      </div>
+    </section>
+  ) : null
 
   const handleFiles = (accepted, rejectedCount) => {
+    seriesSelectionRequestRef.current += 1
+    setBusy(false)
+    releaseActiveNativeVolumes().catch(() => {})
     setFiles(accepted)
     setFolderPath('')
+    setPatientGroups([])
+    setSelectedPatientKey('')
     setStatus(rejectedCount ? `已忽略 ${rejectedCount} 个不支持的文件` : `已选择 ${accepted.length} 个文件，等待上传`)
   }
 
-  const handleSelectFolder = (dir) => {
+  const handleSelectFolder = async (dir) => {
+    seriesSelectionRequestRef.current += 1
+    setBusy(false)
+    await releaseActiveNativeVolumes()
     setFolderPath(dir)
     setFiles([])
     setResult(null)
-    setStatus(`已选择文件夹: ${dir.split('/').pop()}`)
+    setPatientGroups([])
+    setSelectedPatientKey('')
+    const folderLabel = String(dir).split(/[\\/]/).filter(Boolean).pop() || dir
+    setStatus(`已选择文件夹: ${folderLabel}`)
+    // Save to recent paths
+    try {
+      const recents = JSON.parse(localStorage.getItem('hhoyu_recent_paths') || '[]')
+      const updated = [{ path: dir, label: folderLabel, time: Date.now() }, ...recents.filter(r => r.path !== dir)].slice(0, 2)
+      localStorage.setItem('hhoyu_recent_paths', JSON.stringify(updated))
+    } catch {}
   }
 
   const handleSelectZip = async (zipPath) => {
+    seriesSelectionRequestRef.current += 1
     setBusy(true)
+    await releaseActiveNativeVolumes()
     setStatus('正在解压 ZIP...')
     setResult(null)
     try {
@@ -87,6 +355,8 @@ export default function DesktopDicomPage() {
       } catch(_) {}
       setFolderPath(finalPath)
       setFiles([])
+      setPatientGroups([])
+      setSelectedPatientKey('')
       setStatus(`✅ 解压完成: ${finalPath.split('/').pop()}`)
     } catch(e) {
       setStatus(`解压失败: ${e.message}`)
@@ -97,21 +367,143 @@ export default function DesktopDicomPage() {
   }
 
   // Electron: full pipeline — scan + load + read DICOM files
-  const handleLoad = async () => {
+  const scanCacheRef = useRef(/** @type {Map<string, {scan:any, ts:number}>} */ (new Map()))
+
+  const loadSeriesDescriptor = useCallback(async descriptor => {
+    if (descriptor?.nativeLoaded) return descriptor
+    const source = descriptor?._nativeSource
+    if (!source) throw new Error('序列扫描信息已失效，请重新扫描病例')
+    const filePaths = source.filePaths || source.slices?.map(slice => slice.path).filter(Boolean) || []
+    if (filePaths.length < 2) throw new Error('当前序列切片不足，无法构建立体影像')
+
+    const createdHandles = []
+    const createdBlobUrls = []
+    const seriesUid = descriptor.id
+    try {
+      setStatus(`📥 正在打开序列: ${descriptor.label} (${filePaths.length} 层)...`)
+      const itkResult = filePaths.length >= 2
+        ? await window.electronAPI.imaging.itkLoadSeriesFromFiles(filePaths)
+        : await window.electronAPI.imaging.itkLoadSeries(folderPath, seriesUid)
+      const nativeHandleId = itkResult?.handleId || ''
+      if (nativeHandleId) {
+        createdHandles.push(nativeHandleId)
+        activeNativeHandlesRef.current.add(nativeHandleId)
+      }
+
+      let nativeRenderHandleId = nativeHandleId
+      let nativeRenderMetadata = null
+      let isotropicPlan = null
+      if (nativeHandleId && !itkResult?.__fallback) {
+        const presets = cbctDevicePresetsRef.current || { default: {}, devices: {} }
+        const devicePreset = resolveCbctDevicePreset(presets, source)
+        isotropicPlan = createIsotropicPlan(itkResult, devicePreset)
+        if (isotropicPlan.shouldResample) {
+          setStatus(`🧊 正在生成 ${isotropicPlan.targetSpacingMm} mm 等体素渲染体...`)
+          const isotropic = await window.electronAPI.imaging.resampleIsotropic(nativeHandleId, isotropicPlan.targetSpacingMm)
+          if (isotropic?.handleId) {
+            nativeRenderHandleId = isotropic.handleId
+            nativeRenderMetadata = isotropic.volumeInfo || null
+            createdHandles.push(isotropic.handleId)
+            activeNativeHandlesRef.current.add(isotropic.handleId)
+          } else {
+            console.warn('[loadSeriesDescriptor] isotropic resampling skipped:', isotropic?.error || 'unknown error')
+          }
+        }
+      }
+
+      let slices
+      if (nativeHandleId) {
+        slices = filePaths.map((filePath, index) => ({ fileId: `s${index}`, filePath }))
+      } else {
+        slices = []
+        for (let index = 0; index < filePaths.length; index += 1) {
+          const buffer = await window.electronAPI.fs.readFileBuffer(filePaths[index])
+          const fileUrl = URL.createObjectURL(new Blob([buffer], { type: 'application/dicom' }))
+          createdBlobUrls.push(fileUrl)
+          slices.push({ fileUrl, fileId: `s${index}` })
+        }
+      }
+      if (!slices.length) throw new Error('当前序列没有可显示的切片')
+      blobUrlsRef.current.push(...createdBlobUrls)
+
+      return {
+        ...descriptor,
+        nativeHandleId,
+        nativeRenderHandleId,
+        nativeRenderMetadata,
+        isotropicPlan,
+        nativeLoaded: true,
+        slices,
+        sliceCount: slices.length,
+        _blobUrls: createdBlobUrls,
+        metadata: {
+          ...descriptor.metadata,
+          rows: itkResult?.dimY || source.rows || descriptor.metadata.rows,
+          cols: itkResult?.dimX || source.columns || descriptor.metadata.cols,
+          bitsAllocated: itkResult?.bitsAllocated || source.bitsAllocated || descriptor.metadata.bitsAllocated,
+          pixelSpacing: [
+            itkResult?.spacingX || source.pixelSpacing?.[0] || descriptor.metadata.pixelSpacing?.[0] || 1,
+            itkResult?.spacingY || source.pixelSpacing?.[1] || descriptor.metadata.pixelSpacing?.[1] || 1,
+          ],
+          sliceThickness: itkResult?.spacingZ || source.sliceThickness || descriptor.metadata.sliceThickness || 1,
+          origin: [itkResult?.originX || 0, itkResult?.originY || 0, itkResult?.originZ || 0],
+          direction: itkResult?.direction || descriptor.metadata.direction,
+          isotropicSpacing: isotropicPlan?.reason === 'invalid source spacing'
+            ? '源数据间距无效'
+            : isotropicPlan?.shouldResample
+              ? (nativeRenderHandleId !== nativeHandleId ? `${isotropicPlan.targetSpacingMm} mm` : '重采样未完成')
+              : '源体数据已等体素',
+        },
+      }
+    } catch (error) {
+      createdBlobUrls.forEach(url => { try { URL.revokeObjectURL(url) } catch {} })
+      await releaseNativeHandles(createdHandles)
+      throw error
+    }
+  }, [folderPath, releaseNativeHandles])
+
+  const handleLoad = async (patientKeyOverride = selectedPatientKey) => {
     if (!folderPath) return
+    seriesSelectionRequestRef.current += 1
     setBusy(true)
+    await releaseActiveNativeVolumes()
+    blobUrlsRef.current.forEach(url => { try { URL.revokeObjectURL(url) } catch {} })
+    blobUrlsRef.current = []
     setResult(null)
     setLocalHandleId('')
+    const loadHandleIds = []
     try {
       console.log('[handleLoad] folderPath:', folderPath)
       
-      // Step 1: ITK scan
-      setStatus('🔍 ITK 扫描 DICOM 文件...')
-      console.log('[handleLoad] calling scanFolder...')
-      const scan = await window.electronAPI.imaging.scanFolder(folderPath)
+      // Step 1: ITK scan (cached by folderPath, 30s TTL)
+      const cached = scanCacheRef.current.get(folderPath)
+      let scan
+      if (cached && Date.now() - cached.ts < 30000) {
+        console.log('[handleLoad] using cached scan result')
+        scan = cached.scan
+      } else {
+        setStatus('🔍 ITK 扫描 DICOM 文件...')
+        console.log('[handleLoad] calling scanFolder...')
+        scan = await window.electronAPI.imaging.scanFolder(folderPath)
+        scanCacheRef.current.set(folderPath, { scan, ts: Date.now() })
+      }
       console.log('[handleLoad] scan result:', JSON.stringify({ seriesCount: scan?.series?.length, totalFiles: scan?.totalFiles, errors: scan?.errors }))
       if (!scan?.series?.length) throw new Error(scan?.errors?.[0] || '未找到 DICOM 序列')
       setStatus(`📋 发现 ${scan.series.length} 个序列，共 ${scan.totalFiles} 个文件`)
+      const groups = summarizePatientGroups(scan.series)
+      setPatientGroups(groups)
+      if (groups.length > 1 && !patientKeyOverride) {
+        setStatus(`发现 ${groups.length} 个患者/检查，请先在左侧选择要加载的一组`)
+        return
+      }
+      const targetSeriesList = patientKeyOverride
+        ? scan.series.filter((item, index) => patientGroupKey(item, index) === patientKeyOverride)
+        : scan.series
+      if (patientKeyOverride && targetSeriesList.length === 0) {
+        setSelectedPatientKey('')
+        setStatus('当前选择的患者/检查已变化，请重新选择')
+        return
+      }
       let cbctDevicePresets = null
       try {
         cbctDevicePresets = await loadCbctDevicePresets(window.electronAPI.fs)
@@ -119,85 +511,18 @@ export default function DesktopDicomPage() {
         console.warn('[handleLoad] failed to load CBCT device presets:', error.message)
       }
 
-      // Step 2: process each series
-      const allSeries = []
-      for (const s of scan.series) {
-        if (!s.seriesInstanceUid || (s.sliceCount || s.filePaths?.length || 0) < 2) {
-          console.log('[handleLoad] skipping series (no uid or <2 slices):', s.seriesInstanceUid, s.sliceCount)
-          continue
-        }
-        const filePaths = s.filePaths || s.slices?.map(slice => slice.path).filter(Boolean) || []
-        console.log('[handleLoad] loading series:', s.seriesInstanceUid?.substring(0,30), 'files:', filePaths.length)
-
-        setStatus(`📥 本地加载序列: ${s.seriesDescription || s.modality || 'CT'} (${s.sliceCount || filePaths.length} 层)...`)
-
-        // ITK volume load (for MPR/3D)
-        const itkResult = await window.electronAPI.imaging.itkLoadSeries(folderPath, s.seriesInstanceUid)
-        console.log('[handleLoad] itkLoadSeries result:', itkResult ? `handleId=${itkResult.handleId}, dims=${itkResult.dimX}x${itkResult.dimY}x${itkResult.dimZ}` : 'null')
-        const hid = itkResult?.handleId
-        if (hid) setLocalHandleId(hid)
-        let nativeRenderHandleId = hid || ''
-        let isotropicPlan = null
-        if (hid && !itkResult?.__fallback) {
-          const devicePreset = resolveCbctDevicePreset(cbctDevicePresets || { default: {}, devices: {} }, s)
-          isotropicPlan = createIsotropicPlan(itkResult, devicePreset)
-          if (isotropicPlan.shouldResample) {
-            setStatus(`🧊 正在生成 ${isotropicPlan.targetSpacingMm} mm 等体素渲染体...`)
-            const isotropic = await window.electronAPI.imaging.resampleIsotropic(hid, isotropicPlan.targetSpacingMm)
-            if (isotropic?.handleId) {
-              nativeRenderHandleId = isotropic.handleId
-            } else {
-              console.warn('[handleLoad] isotropic resampling skipped:', isotropic?.error || 'unknown error')
-            }
-          }
-        }
-
-        // Read original DICOM files for Cornerstone
-        const slices = []
-        for (let i = 0; i < filePaths.length; i++) {
-          try {
-            if (i === 0 || (i + 1) % 25 === 0 || i === filePaths.length - 1) {
-              setStatus(`📥 本地加载切片: ${i + 1} / ${filePaths.length}`)
-            }
-            const buf = await window.electronAPI.fs.readFileBuffer(filePaths[i])
-            slices.push({
-              fileUrl: URL.createObjectURL(new Blob([buf], { type: 'application/dicom' })),
-              fileId: `s${i}`,
-            })
-          } catch(e) { console.log('[handleLoad] readFileBuffer failed for', filePaths[i], ':', e.message) }
-        }
-        console.log('[handleLoad] created', slices.length, 'blob URLs')
-        if (slices.length === 0) continue
-
-        allSeries.push({
-          id: s.seriesInstanceUid,
-          label: s.seriesDescription || s.modality || `Series ${allSeries.length + 1}`,
-          nativeHandleId: hid || '',
-          nativeRenderHandleId,
-          isotropicPlan,
-          metadata: {
-            modality: s.modality || 'CT',
-            patientName: s.patientName || '',
-            patientId: s.patientId || '',
-            studyDate: s.studyDate || '',
-            seriesDescription: s.seriesDescription || '',
-            rows: itkResult?.dimY || s.rows || 512,
-            cols: itkResult?.dimX || s.columns || 512,
-            bitsAllocated: itkResult?.bitsAllocated || s.bitsAllocated || 16,
-            pixelSpacing: [itkResult?.spacingX || s.pixelSpacing?.[0] || 1, itkResult?.spacingY || s.pixelSpacing?.[1] || 1],
-            sliceThickness: itkResult?.spacingZ || s.sliceThickness || 1,
-            isotropicSpacing: isotropicPlan?.reason === 'invalid source spacing'
-              ? '源数据间距无效'
-              : isotropicPlan?.shouldResample
-                ? (nativeRenderHandleId !== hid ? `${isotropicPlan.targetSpacingMm} mm` : '重采样未完成')
-                : '源体数据已等体素',
-            origin: [itkResult?.originX || 0, itkResult?.originY || 0, itkResult?.originZ || 0],
-            direction: itkResult?.direction || [1, 0, 0, 0, 1, 0, 0, 0, 1],
-          },
-          sliceCount: slices.length,
-          slices,
-        })
-      }
+      // Keep all series available in the picker, but materialize native voxel
+      // data only for the active series. This prevents original + isotropic
+      // copies of every series from coexisting in memory.
+      cbctDevicePresetsRef.current = cbctDevicePresets
+      const descriptors = targetSeriesList
+        .map(createSeriesDescriptor)
+        .filter(item => item.sliceCount >= 2)
+      const allSeries = descriptors.length
+        ? [await loadSeriesDescriptor(descriptors[0]), ...descriptors.slice(1)]
+        : []
+      loadHandleIds.push(...nativeSeriesHandles(allSeries[0]))
+      setLocalHandleId(allSeries[0]?.nativeHandleId || '')
 
       if (allSeries.length === 0) throw new Error('未能加载任何序列')
 
@@ -209,6 +534,7 @@ export default function DesktopDicomPage() {
 
       toast('影像已在本机打开。原始 DICOM 不会自动上传。', 'success')
     } catch (error) {
+      await releaseNativeHandles(loadHandleIds)
       console.error('[handleLoad] FAILED:', error.message, error.stack)
       setStatus(`❌ ${error.message}`)
       toast(error.message, 'error')
@@ -217,20 +543,72 @@ export default function DesktopDicomPage() {
     }
   }
 
+  const handleSelectSeries = async index => {
+    if (busy || index === selectedSeriesIndex || !result?.series?.[index]) return
+    const request = ++seriesSelectionRequestRef.current
+    const previousIndex = selectedSeriesIndex
+    const previousSeries = result.series[previousIndex]
+    const descriptor = result.series[index]
+    setBusy(true)
+    try {
+      const loadedSeries = await loadSeriesDescriptor(descriptor)
+      if (request !== seriesSelectionRequestRef.current) {
+        loadedSeries._blobUrls?.forEach(url => { try { URL.revokeObjectURL(url) } catch {} })
+        await releaseNativeHandles(nativeSeriesHandles(loadedSeries))
+        return
+      }
+
+      setResult(current => {
+        if (!current) return current
+        return {
+          ...current,
+          series: current.series.map((item, itemIndex) => {
+            if (itemIndex === index) return loadedSeries
+            if (itemIndex === previousIndex) return unloadSeriesDescriptor(item)
+            return item
+          }),
+        }
+      })
+      setSelectedSeriesIndex(index)
+      setSliceIndex(0)
+      setLocalHandleId(loadedSeries.nativeHandleId || '')
+      setStatus(`✅ 已打开: ${loadedSeries.label} (${loadedSeries.sliceCount} 层)`)
+
+      const previousBlobUrls = previousSeries?._blobUrls || []
+      previousBlobUrls.forEach(url => { try { URL.revokeObjectURL(url) } catch {} })
+      if (previousBlobUrls.length) {
+        const released = new Set(previousBlobUrls)
+        blobUrlsRef.current = blobUrlsRef.current.filter(url => !released.has(url))
+      }
+      await releaseNativeHandles(nativeSeriesHandles(previousSeries))
+    } catch (error) {
+      setStatus(`❌ ${error.message || '序列加载失败'}`)
+      toast(error.message || '序列加载失败', 'error')
+    } finally {
+      if (request === seriesSelectionRequestRef.current) setBusy(false)
+    }
+  }
+
   const handleClear = async () => {
+    seriesSelectionRequestRef.current += 1
+    setBusy(false)
+    await releaseActiveNativeVolumes()
+    closeCommunicationScreenshot()
     setFiles([])
     setFolderPath('')
     setResult(null)
     setAnnotations([])
     setSliceIndex(0)
     setVolumeStatus('')
+    setPatientGroups([])
+    setSelectedPatientKey('')
     setStatus('请选择 DICOM 文件或 ZIP 序列')
   }
 
   const handleProfessionalMpr = () => {
     if (!result) return toast('请先完成本地序列加载', 'warning')
-    setViewerMode('cornerstoneMpr')
-    setVolumeStatus('正在启动 MPR 四窗工作区...')
+    setViewerMode('panoramic')
+    setVolumeStatus('正在进入全景 / 植入工作区...')
   }
 
   const handlePanoramic = () => {
@@ -328,24 +706,35 @@ export default function DesktopDicomPage() {
     }
   }, [toast])
 
-  const handleCommunicationScreenshot = useCallback(async () => {
+  const handleCommunicationScreenshot = useCallback(async (captureOptions = {}) => {
     if (!selectedSeries) return toast('请先打开一个 CBCT 序列', 'warning')
-    let screenshotSrc = ''
+    const startedAt = performance.now()
+    let screenshotBlob = null
     try {
-      screenshotSrc = captureViewportRef.current ? await captureViewportRef.current() : ''
+      screenshotBlob = captureViewportRef.current ? await captureViewportRef.current(captureOptions) : null
     } catch {}
-    if (!screenshotSrc) {
+    if (!(screenshotBlob instanceof Blob)) {
       toast('当前影像画面尚未准备好截图，请稍后重试', 'warning')
       return
     }
+    closeCommunicationScreenshot()
+    const screenshotSrc = URL.createObjectURL(screenshotBlob)
+    communicationScreenshotUrlRef.current = screenshotSrc
+    if (import.meta.env.DEV) {
+      console.log('[HHOYU Imaging Perf] screenshot generated', {
+        durationMs: Math.round(performance.now() - startedAt),
+        bytes: screenshotBlob.size,
+      })
+    }
     setCommunicationScreenshot({
       src: screenshotSrc,
+      blob: screenshotBlob,
       content: `CBCT 医患沟通图：${selectedSeries.label || selectedSeries.metadata?.seriesDescription || ''}\n`,
       workspace: viewerMode,
     })
     setCommunicationScreenshotSelection(null)
     toast('请框选沟通截图区域，或直接使用整个画面', 'info')
-  }, [selectedSeries, toast, viewerMode])
+  }, [closeCommunicationScreenshot, selectedSeries, toast, viewerMode])
 
   const communicationScreenshotPoint = useCallback(event => {
     const image = communicationScreenshotImageRef.current
@@ -412,35 +801,37 @@ export default function DesktopDicomPage() {
       const context = canvas.getContext('2d')
       if (!context) throw new Error('无法生成截图')
       context.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh)
-      const coverUrl = canvas.toDataURL('image/png')
+      const croppedBlob = await canvasToBlob(canvas, 'image/png')
+      const fsApi = window.electronAPI?.fs
+      if (!fsApi?.writeFile) throw new Error('当前环境不支持本地素材保存')
       const selectedMetadata = selectedSeries.metadata || {}
-      const newCase = await apiCall('/api/imaging/cases', {
-        method: 'POST',
-        body: JSON.stringify({
-          localCaseId: `communication-${Date.now()}`,
-          seriesUid: selectedSeries.id || '',
-          seriesDescription: selectedSeries.label || selectedMetadata.seriesDescription || '',
-          modality: selectedMetadata.modality || 'CBCT',
-          rows: selectedMetadata.rows || 0,
-          cols: selectedMetadata.cols || selectedMetadata.columns || 0,
-          sliceCount: selectedSeries.sliceCount || 0,
-        }),
+      const createdAt = new Date().toISOString()
+      const fileName = `cbct-communication-${Date.now()}.png`
+      const relativePath = `screenshots/${fileName}`
+      await fsApi.writeFile(relativePath, await croppedBlob.arrayBuffer())
+      await addLocalCommunicationAsset(fsApi, {
+        title: `CBCT沟通截图 · ${selectedSeries.label || selectedMetadata.seriesDescription || '影像工作区'}`,
+        description: [
+        `工作区：${shot.workspace || viewerMode}`,
+        selectedMetadata.modality ? `类型：${selectedMetadata.modality}` : '',
+        selectedSeries.sliceCount ? `切片：${selectedSeries.sliceCount} 层` : '',
+        ].filter(Boolean).join('；'),
+        relativePath,
+        fileName,
+        fileType: 'image/png',
+        fileSizeBytes: croppedBlob.size,
+        width: sw,
+        height: sh,
+        workspace: shot.workspace || viewerMode,
+        sourceId: selectedSeries.id || '',
+        createdAt,
       })
-      const form = new FormData()
-      form.append('file', dataUrlToBlob(coverUrl), `cbct-communication-${Date.now()}.png`)
-      form.append('assetType', 'dicom_cover')
-      const asset = await apiCall(`/api/imaging/cases/${newCase.id}/assets`, { method: 'POST', body: form })
-      await apiCall(`/api/imaging/cases/${newCase.id}/save-to-library`, {
-        method: 'POST',
-        body: JSON.stringify({ assetIds: [asset.id] }),
-      })
-      setCommunicationScreenshot(null)
-      setCommunicationScreenshotSelection(null)
-      toast('沟通截图已保存到素材库，可从素材库选择发帖或分享', 'success')
+      closeCommunicationScreenshot()
+      toast('沟通截图已保存到桌面端本地素材库', 'success')
     } catch (error) {
       toast(error?.message || '截图保存失败，请重试', 'error')
     }
-  }, [apiCall, communicationScreenshot, communicationScreenshotSelection, result, selectedSeries, toast])
+  }, [closeCommunicationScreenshot, communicationScreenshot, communicationScreenshotSelection, result, selectedSeries, toast, viewerMode])
 
   const handleAnnotationsChange = useCallback(nextAnnotations => {
     setAnnotations(nextAnnotations)
@@ -448,7 +839,8 @@ export default function DesktopDicomPage() {
 
   const captureVisibleSlice = useCallback(async () => {
     if (!captureViewportRef.current) throw new Error('当前查看器尚未准备好截图')
-    return captureViewportRef.current()
+    const blob = await captureViewportRef.current()
+    return blobToDataUrl(blob)
   }, [])
 
   const fileCount = useMemo(() => result?.fileCount || 0, [result])
@@ -470,13 +862,13 @@ export default function DesktopDicomPage() {
         <div className="flex items-center gap-2">
           {!isElectron && (
             <a
-              href="/downloads/HHOYU-Dental-Imaging-Windows-Beta.exe"
+              href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
               download
               className="h-9 px-3 rounded-full bg-blue-600 hover:bg-blue-700 text-xs font-bold text-white inline-flex items-center gap-1.5"
-              title="下载 Windows 桌面客户端测试版"
+              title="下载 Windows 桌面版 (110 MB)"
             >
               <span>⬇</span>
-              <span className="hidden sm:inline">下载 Windows Beta</span>
+              <span className="hidden sm:inline">下载 Windows 桌面版</span>
               <span className="sm:hidden">下载客户端</span>
             </a>
           )}
@@ -489,7 +881,7 @@ export default function DesktopDicomPage() {
           <button type="button" onClick={() => openPanel('study')} className="h-9 px-3 rounded-full border border-gray-200 dark:border-gray-800 text-xs font-medium text-gray-600 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-900">
             影像信息
           </button>
-          <button type="button" disabled={!selectedSeries || busy} onClick={handleCommunicationScreenshot}
+          <button type="button" disabled={!selectedSeries || busy} onClick={() => handleCommunicationScreenshot()}
             className="h-9 px-3 rounded-full border border-amber-300/70 bg-amber-50 text-xs font-medium text-amber-700 hover:bg-amber-100 disabled:opacity-40 disabled:cursor-not-allowed dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200 dark:hover:bg-amber-900/80">
             ✂️ 沟通截图
           </button>
@@ -501,6 +893,36 @@ export default function DesktopDicomPage() {
       <div className="flex h-[calc(100dvh-4rem)] min-h-0">
         <aside className="hidden md:flex w-[272px] shrink-0 flex-col border-r border-gray-200 dark:border-gray-800 overflow-y-auto bg-white dark:bg-black">
           <DicomUploader files={files} status={status} busy={busy} onFilesChange={handleFiles} onClear={handleClear} onSelectFolder={handleSelectFolder} onSelectZip={handleSelectZip} onLoad={handleLoad} isElectron={isElectron} folderPath={folderPath} />
+          {/* Recent paths */}
+          {(() => {
+            try {
+              const recents = JSON.parse(localStorage.getItem('hhoyu_recent_paths') || '[]')
+              if (!recents.length) return null
+              return (
+                <section className="border-t border-gray-200 dark:border-gray-800 px-4 py-3">
+                  <h3 className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 mb-2 uppercase tracking-wide">最近打开</h3>
+                  <div className="space-y-1">
+                    {recents.slice(0, 2).map((r, i) => (
+                      <button
+                        key={i}
+                        onClick={async () => {
+                          setFolderPath(r.path)
+                          const newFiles = await window.electronAPI.fs.listDir(r.path).catch(() => [])
+                          setFiles(newFiles)
+                          setStatus(`已选择: ${r.label}`)
+                        }}
+                        className="w-full text-left px-2 py-1.5 rounded-md text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-900 truncate"
+                        title={r.path}
+                      >
+                        📁 {r.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )
+            } catch { return null }
+          })()}
+          {renderPatientPicker()}
           <section className="p-4 flex-1">
             <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100 mb-3">序列列表</h2>
             {series.length === 0 ? (
@@ -508,13 +930,15 @@ export default function DesktopDicomPage() {
             ) : series.map((item, index) => (
               <button
                 key={item.id}
-                onClick={() => { setSelectedSeriesIndex(index); setSliceIndex(0) }}
+                type="button"
+                disabled={busy}
+                onClick={() => handleSelectSeries(index)}
                 className={`w-full text-left px-3 py-3 mb-2 rounded-lg border text-sm transition-colors ${
                   selectedSeriesIndex === index ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/20' : 'border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900'
-                }`}
+                } disabled:cursor-wait disabled:opacity-60`}
               >
                 <span className="block font-medium text-gray-900 dark:text-gray-100 truncate">{item.label}</span>
-                <span className="block text-xs text-gray-500 mt-1">{item.sliceCount} slices · {item.metadata.modality || '-'}</span>
+                <span className="block text-xs text-gray-500 mt-1">{item.sliceCount} slices · {item.metadata.modality || '-'}{item.nativeLoaded ? '' : ' · 按需加载'}</span>
               </button>
             ))}
           </section>
@@ -532,6 +956,7 @@ export default function DesktopDicomPage() {
             onSliceChange={setSliceIndex}
             onFallback={handleViewerFallback}
             onCaptureReady={registerViewportCapture}
+            onRequestCapture={handleCommunicationScreenshot}
             annotations={annotations}
             onAnnotationsChange={handleAnnotationsChange}
             onVolumeStatusChange={setVolumeStatus}
@@ -565,6 +990,7 @@ export default function DesktopDicomPage() {
                     <>
                       <div className="md:hidden">
                         <DicomUploader files={files} status={status} busy={busy} onFilesChange={handleFiles} onClear={handleClear} onSelectFolder={handleSelectFolder} onSelectZip={handleSelectZip} onLoad={handleLoad} isElectron={isElectron} folderPath={folderPath} />
+                        {renderPatientPicker()}
                         <section className="border-b border-gray-200 p-4 dark:border-gray-800">
                           <h2 className="mb-3 text-sm font-bold text-gray-900 dark:text-gray-100">序列列表</h2>
                           {series.length === 0 ? (
@@ -572,13 +998,15 @@ export default function DesktopDicomPage() {
                           ) : series.map((item, index) => (
                             <button
                               key={item.id}
-                              onClick={() => { setSelectedSeriesIndex(index); setSliceIndex(0) }}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleSelectSeries(index)}
                               className={`mb-2 w-full rounded-lg border px-3 py-3 text-left text-sm ${
                                 selectedSeriesIndex === index ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/20' : 'border-gray-200 dark:border-gray-800'
-                              }`}
+                              } disabled:cursor-wait disabled:opacity-60`}
                             >
                               <span className="block truncate font-medium text-gray-900 dark:text-gray-100">{item.label}</span>
-                              <span className="mt-1 block text-xs text-gray-500">{item.sliceCount} slices · {item.metadata.modality || '-'}</span>
+                              <span className="mt-1 block text-xs text-gray-500">{item.sliceCount} slices · {item.metadata.modality || '-'}{item.nativeLoaded ? '' : ' · 按需加载'}</span>
                             </button>
                           ))}
                         </section>
@@ -608,16 +1036,16 @@ export default function DesktopDicomPage() {
         </main>
       </div>
       {communicationScreenshot && (
-        <div className="fixed inset-0 z-[70] flex flex-col bg-black/92 text-white">
-          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+        <div className="fixed inset-0 z-[70] flex flex-col bg-black text-white">
+          <div className="flex items-center justify-between border-b border-gray-800 bg-gray-950 px-5 py-3 shadow-lg">
             <div>
               <h2 className="text-sm font-semibold">沟通截图选区</h2>
-              <p className="mt-0.5 text-xs text-gray-400">拖动鼠标框选需要保存到素材库的区域，或直接使用整个当前影像画面。</p>
+              <p className="mt-0.5 text-xs text-gray-400">拖动鼠标框选需要保存到桌面端本地素材库的区域，或直接使用整个当前影像画面。</p>
             </div>
             <button
               type="button"
-              onClick={() => { setCommunicationScreenshot(null); setCommunicationScreenshotSelection(null) }}
-              className="rounded-full px-3 py-1.5 text-sm text-gray-300 hover:bg-white/10"
+              onClick={closeCommunicationScreenshot}
+              className="rounded-lg border border-gray-700 bg-gray-900 px-4 py-2 text-sm font-medium text-gray-100 hover:bg-gray-800"
             >
               取消
             </button>
@@ -652,26 +1080,26 @@ export default function DesktopDicomPage() {
               </div>
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-800 bg-gray-950 px-5 py-4 shadow-[0_-8px_24px_rgba(0,0,0,0.45)]">
             <p className="text-xs text-gray-400">
               {communicationScreenshotSelection?.width > 0.02 && communicationScreenshotSelection?.height > 0.02
-                ? '已选择区域，可保存到素材库。'
-                : '未选择区域时，可直接保存整个当前影像画面。'}
+                ? '已选择区域，可保存到本地素材库。'
+                : '未选择区域时，可直接保存整个当前影像画面到本地素材库。'}
             </p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => saveCommunicationScreenshotToLibrary(true)}
-                className="rounded-full border border-gray-600 px-4 py-2 text-sm text-gray-100 hover:bg-white/10"
+                className="min-w-[190px] rounded-lg border border-gray-600 bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white shadow hover:bg-gray-800"
               >
-                保存整个画面到素材库
+                保存整个画面到本地
               </button>
               <button
                 type="button"
                 onClick={() => saveCommunicationScreenshotToLibrary(false)}
-                className="rounded-full bg-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-500"
+                className="min-w-[180px] rounded-lg border border-cyan-400 bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-cyan-950/50 hover:bg-cyan-500"
               >
-                保存选区到素材库
+                保存选区到本地
               </button>
             </div>
           </div>

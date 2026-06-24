@@ -22,6 +22,11 @@ uploads/
 tmp/
 *.dcm
 *.nii
+# Build outputs
+target/
+desktop/release/
+desktop/dist/
+packages/imaging-core/target/
 *.nrrd
 *.stl
 *.obj

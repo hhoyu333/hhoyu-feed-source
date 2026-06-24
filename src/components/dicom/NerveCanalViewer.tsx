@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { loadNerveCanalCaseState, saveNerveCanalCaseState } from '../../services/dicom/nerveCanalCaseState'
+import { createWadoImageIds, getCornerstoneRuntime } from '../../imaging/core/dicomDataService'
 
 type Side = 'left' | 'right'
 type Point3D = { x: number; y: number; z: number }
@@ -72,9 +73,7 @@ export default function NerveCanalViewer({ series, onStatusChange, onError }: Pr
   const [saveInfo, setSaveInfo] = useState('')
   const [nativeSplineInfo, setNativeSplineInfo] = useState('')
 
-  const imageIds = useMemo(() => (series?.slices || []).map(slice =>
-    `wadouri:${new URL(slice.fileUrl, window.location.origin).toString()}`
-  ), [series])
+  const imageIds = useMemo(() => createWadoImageIds(series?.slices), [series])
   const overlayCurves = useMemo(() => ({
     left: interpolateForOverlay(canals.left.points),
     right: interpolateForOverlay(canals.right.points),
@@ -168,14 +167,9 @@ export default function NerveCanalViewer({ series, onStatusChange, onError }: Pr
     setReady(false)
     setError('')
     onStatusChange('神经管：正在初始化患者坐标标注器...')
-    Promise.all([import('@cornerstonejs/core'), import('@cornerstonejs/tools'), import('@cornerstonejs/dicom-image-loader')])
-      .then(async ([core, tools, loaderModule]) => {
+    getCornerstoneRuntime()
+      .then(async ({ core, tools }) => {
         if (disposed) return
-        const loader = loaderModule.default || loaderModule
-        await core.init()
-        loader.init({ beforeSend: async (xhr: XMLHttpRequest) => { xhr.withCredentials = true; return {} } })
-        await tools.init()
-        ;[tools.PanTool, tools.ZoomTool, tools.WindowLevelTool, tools.StackScrollTool].forEach(tool => tools.addTool(tool))
         renderingEngine = new core.RenderingEngine(renderingEngineId)
         renderingEngine.enableElement({ viewportId, type: core.Enums.ViewportType.STACK, element, defaultOptions: { background: [0.02, 0.02, 0.04] } })
         const viewport = renderingEngine.getViewport(viewportId)

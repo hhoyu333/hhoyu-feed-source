@@ -73,7 +73,7 @@ export default function DicomUploader({ files, status, busy, onFilesChange, onCl
             网页端不接收 CBCT / DICOM 原始文件。请使用 HHOYU Dental Imaging Client 完成本地解析、MPR、3D 查看和标注，再按需上传脱敏后的轻量病例素材。
           </p>
           <a
-            href="/downloads/HHOYU-Dental-Imaging-Windows-Beta.exe"
+            href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
             download
             className="mt-4 inline-flex h-10 items-center rounded-full bg-blue-600 px-4 text-xs font-bold text-white transition-colors hover:bg-blue-700"
           >

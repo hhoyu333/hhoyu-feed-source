@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import DicomViewer2D from './DicomViewer2D.jsx'
 import CornerstoneDicomViewer from './CornerstoneDicomViewer.tsx'
-import CornerstoneMprViewer from './CornerstoneMprViewer.tsx'
 import CornerstoneClippingVolumeViewer from './CornerstoneClippingVolumeViewer.tsx'
-import CornerstoneToolbar from './CornerstoneToolbar.tsx'
 import PanoramicViewer from './PanoramicViewer.tsx'
+import VtkJsBoneWindowViewer from './VtkJsBoneWindowViewer.tsx'
+import { createContextRegistry } from '../../../packages/imaging-engine/src/rendering/render-context-manager'
+import { dispatch, on, type ImagingEvent } from '../../imaging/event-bus/imaging-event-bus'
 
-export type ViewerMode = 'cornerstoneStack' | 'cornerstoneMpr' | 'volumeClipping' | 'panoramic'
+export type ViewerMode = 'cornerstoneStack' | 'volumeClipping' | 'panoramic' | 'mesh3d'
 
 type Props = {
   series: any
@@ -15,16 +16,17 @@ type Props = {
   onModeChange: (mode: ViewerMode) => void
   onSliceChange: (index: number) => void
   onFallback: (message: string) => void
-  onCaptureReady: (capture: null | (() => Promise<string>)) => void
+  onCaptureReady: (capture: null | ((options?: { format?: 'png' | 'webp'; aspectRatio?: '16:9' }) => Promise<Blob>)) => void
+  onRequestCapture?: (options?: { format?: 'png' | 'webp'; aspectRatio?: '16:9' }) => void | Promise<void>
   annotations: any[]
   onAnnotationsChange: (annotations: any[]) => void
   onVolumeStatusChange: (message: string) => void
 }
 
 const MODES: Array<{ id: ViewerMode, label: string }> = [
-  { id: 'cornerstoneMpr', label: 'MPR' },
   { id: 'panoramic', label: '全景 / 植入' },
   { id: 'volumeClipping', label: '内部观察 3D' },
+  { id: 'mesh3d', label: '3D骨面' },
 ]
 
 const WINDOW_PRESETS = {
@@ -42,6 +44,7 @@ export default function CornerstoneViewportLayout({
   onSliceChange,
   onFallback,
   onCaptureReady,
+  onRequestCapture,
   annotations,
   onAnnotationsChange,
   onVolumeStatusChange,
@@ -51,6 +54,39 @@ export default function CornerstoneViewportLayout({
   const [resetToken, setResetToken] = useState(0)
   const viewportAPI = useRef<{ applyPreset: (c: number, w: number) => void; getVOI: () => { center: number; width: number } | null } | null>(null)
   const [wlInfo, setWlInfo] = useState<{ center: number; width: number } | null>(null)
+
+  // ── RenderContextManager integration ──
+  const contextRegistryRef = useRef(createContextRegistry())
+  const contextIdRef = useRef(`cornerstone-mpr-${Date.now()}`)
+
+  // Register canvases into RenderContextManager when they appear
+  useEffect(() => {
+    const tryRegister = () => {
+      const canvases = stageRef.current?.querySelectorAll('canvas')
+      if (!canvases || canvases.length === 0) return false
+      for (const canvas of canvases) {
+        if (!(canvas instanceof HTMLCanvasElement)) continue
+        try {
+          contextRegistryRef.current.createCornerstoneContext(
+            `cornerstone-canvas-${Date.now()}-${Math.random().toString(36).slice(2,6)}`,
+            canvas,
+          )
+        } catch {}
+      }
+      return canvases.length > 0 // stop trying if any found
+    }
+    if (tryRegister()) return
+    // Canvas elements appear after Cornerstone RenderingEngine initializes
+    const timer = setInterval(() => { if (tryRegister()) clearInterval(timer) }, 500)
+    return () => { clearInterval(timer) }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      contextRegistryRef.current.dispose()
+      if (import.meta.env.DEV) console.log('[RenderContext] Cornerstone context disposed')
+    }
+  }, [])
 
   const handleError = useCallback((message: string) => {
     onFallback(message)
@@ -88,7 +124,9 @@ export default function CornerstoneViewportLayout({
   }, [])
 
   useEffect(() => {
+    if (mode === 'volumeClipping' || mode === 'mesh3d') return
     onCaptureReady(async () => {
+      const startedAt = performance.now()
       const stage = stageRef.current
       if (!stage) throw new Error('当前影像工作区尚未准备好截图')
       const canvases = Array.from(stageRef.current?.querySelectorAll('canvas') || [])
@@ -111,10 +149,30 @@ export default function CornerstoneViewportLayout({
         const height = Math.round(rect.height * scale)
         context.drawImage(source, x, y, width, height)
       })
-      return canvas.toDataURL('image/png')
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(result => {
+          if (result) resolve(result)
+          else reject(new Error('无法生成当前影像截图'))
+        }, 'image/png')
+      })
+      if (import.meta.env.DEV) {
+        console.log('[HHOYU Imaging Perf] screenshot generated', {
+          workspace: mode,
+          durationMs: Math.round(performance.now() - startedAt),
+          bytes: blob.size,
+        })
+      }
+      return blob
     })
     return () => onCaptureReady(null)
-  }, [onCaptureReady])
+  }, [mode, onCaptureReady])
+
+  // Listen for CPR → volume-clipping mode switch
+  useEffect(() => {
+    const handler = () => onModeChange('volumeClipping')
+    window.addEventListener('hhoyu:open-volume-clipping', handler)
+    return () => window.removeEventListener('hhoyu:open-volume-clipping', handler)
+  }, [onModeChange])
 
   return (
     <section className="h-full min-h-[580px] flex flex-col bg-gray-950">
@@ -187,17 +245,23 @@ export default function CornerstoneViewportLayout({
               onViewportAPI={handleViewportAPI}
             />
           </>
-        ) : mode === 'cornerstoneMpr' ? (
-          <CornerstoneMprViewer
-            series={series}
-            onStatusChange={onVolumeStatusChange}
-            onError={onFallback}
-          />
         ) : mode === 'volumeClipping' ? (
           <CornerstoneClippingVolumeViewer
             series={series}
             onStatusChange={onVolumeStatusChange}
             onError={onFallback}
+            onCaptureReady={onCaptureReady}
+            onRequestCapture={onRequestCapture}
+            toolbarMode="volume"
+          />
+        ) : mode === 'mesh3d' ? (
+          <VtkJsBoneWindowViewer
+            series={series}
+            onStatusChange={onVolumeStatusChange}
+            onError={onFallback}
+            onCaptureReady={onCaptureReady}
+            onRequestCapture={onRequestCapture}
+            toolbarMode="mesh"
           />
         ) : mode === 'panoramic' ? (
           <PanoramicViewer
