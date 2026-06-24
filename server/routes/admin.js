@@ -6,6 +6,10 @@ const path = require('path')
 const fs = require('fs')
 const { execSync } = require('child_process')
 
+// Traffic analytics cache — avoid re-parsing 75MB log on every request
+let trafficCache = { data: null, timestamp: 0 }
+const TRAFFIC_CACHE_TTL = 60_000 // 60 seconds
+
 module.exports = function adminRoutes(app) {
   // ── 密码重置（管理员） ──
   app.post('/api/admin/users/:id/reset-password', authRequired, roleRequired('city'), (req, res) => {
@@ -333,20 +337,30 @@ module.exports = function adminRoutes(app) {
         }))
       } catch { /* ignore */ }
 
-      // ── Traffic (Python script) ──
-      let traffic = { daily: [], totalPageViews: 0, totalRequests: 0, topPages: [], allTimeIPs: 0 }
+      // ── Traffic (Python script, cached 60s) ──
+      let traffic = { daily: [], totalPageViews: 0, totalRequests: 0, totalApiRequests: 0, topPages: [], allTimeIPs: 0 }
       try {
-        const scriptPath = path.join(__dirname, '..', '..', 'scripts', 'caddy_analyze.py')
-        const logPath = '/var/log/caddy/hhoyu.log'
-        const result = execSync(`python3 "${scriptPath}" --days 7 --log-path "${logPath}"`, {
-          timeout: 10000,
-          encoding: 'utf8',
-          maxBuffer: 1024 * 1024
-        })
-        if (result) {
-          traffic = JSON.parse(result)
+        const now = Date.now()
+        if (trafficCache.data && (now - trafficCache.timestamp) < TRAFFIC_CACHE_TTL) {
+          traffic = trafficCache.data
+        } else {
+          const scriptPath = path.join(__dirname, '..', '..', 'scripts', 'caddy_analyze.py')
+          const logPath = '/var/log/caddy/hhoyu.log'
+          const result = execSync(`python3 "${scriptPath}" --days 7 --log-path "${logPath}"`, {
+            timeout: 10000,
+            encoding: 'utf8',
+            maxBuffer: 1024 * 1024
+          })
+          if (result) {
+            traffic = JSON.parse(result)
+            trafficCache = { data: traffic, timestamp: now }
+          }
         }
       } catch (e) {
+        // If cache is stale but script fails, use stale cache instead of zeros
+        if (trafficCache.data && traffic.daily.length === 0) {
+          traffic = trafficCache.data
+        }
         console.error('[Analytics] Traffic parse error:', e.message)
       }
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useAuth } from '../context/AuthContext.jsx'
 
 function StatCard({ label, value, sub, color = 'blue', icon }) {
@@ -46,9 +46,16 @@ export default function AdminAnalytics() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const intervalRef = useRef(null)
 
   useEffect(() => {
     loadData()
+    // Auto-refresh every 30 seconds
+    intervalRef.current = setInterval(loadData, 30000)
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current)
+    }
   }, [])
 
   const loadData = async () => {
@@ -57,6 +64,7 @@ export default function AdminAnalytics() {
     try {
       const d = await apiCall('/api/admin/analytics')
       setData(d)
+      setLastUpdated(new Date())
     } catch (e) {
       setError(e.message || '加载失败')
     } finally {
@@ -105,12 +113,13 @@ export default function AdminAnalytics() {
       {/* ── 每日访问趋势 ── */}
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
         <h3 className="text-sm font-bold text-gray-700 dark:text-gray-300 mb-1">📈 每日访问趋势（近7天）</h3>
-        <p className="text-xs text-gray-400 mb-3">独立访客（IP），已过滤机器人和API请求</p>
+        <p className="text-xs text-gray-400 mb-3">独立访客（IP），已过滤机器人和静态资源</p>
         <MiniBar
           data={(traffic?.daily || []).map(d => ({ label: d.date, value: d.ips }))}
         />
         <div className="mt-3 text-xs text-gray-400">
           7日页面浏览量: <span className="font-bold text-gray-700 dark:text-gray-300">{traffic?.totalPageViews || 0}</span>
+          &nbsp;|&nbsp; API请求: <span className="font-bold text-gray-700 dark:text-gray-300">{traffic?.totalApiRequests || 0}</span>
           &nbsp;|&nbsp; 总请求: <span className="font-bold text-gray-700 dark:text-gray-300">{traffic?.totalRequests || 0}</span>
         </div>
       </div>
@@ -149,10 +158,15 @@ export default function AdminAnalytics() {
       </div>
 
       {/* ── 刷新 ── */}
-      <div className="flex justify-center">
+      <div className="flex justify-center items-center gap-3">
         <button onClick={loadData} className="px-4 py-2 text-xs text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors">
           🔄 刷新数据
         </button>
+        {lastUpdated && (
+          <span className="text-xs text-gray-400">
+            上次刷新: {lastUpdated.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </span>
+        )}
       </div>
     </div>
   )
