@@ -120,6 +120,15 @@ const VENDOR_MESH_PRESETS: Record<string, VendorMeshPreset> = {
     airwayThresholdHint: -480,
     expectedScalarMax: 2900,
   },
+
+  // ── Soredex (Scanora / Cranex) — present in CDX VRPreset/CT ──
+  soredex: {
+    label: 'Soredex',
+    boneThresholdHint: 190,
+    metalThresholdHint: 2700,
+    airwayThresholdHint: -480,
+    expectedScalarMax: 2900,
+  },
 }
 
 /** Normalize manufacturer string to a known key. */
@@ -130,7 +139,8 @@ function normalizeManufacturer(raw: string): string {
   if (m.includes('hitachi')) return 'hitachi'
   if (m.includes('asahi')) return 'asahi'
   if (m.includes('imtec') || m.includes('3m')) return 'imtec'
-  if (m.includes('kavo') || m.includes('kavo')) return 'kavo'
+  if (m.includes('kavo')) return 'kavo'
+  if (m.includes('soredex') || m.includes('scanora') || m.includes('cranex')) return 'soredex'
   if (m.includes('newtom')) return 'newtom'
   if (m.includes('sirona') || m.includes('dentsply')) return 'sirona'
   if (m.includes('xoran')) return 'xoran'

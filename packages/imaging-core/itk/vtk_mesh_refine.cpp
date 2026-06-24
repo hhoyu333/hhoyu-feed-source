@@ -105,7 +105,7 @@ int vtk_extract_labelmap_mesh(
             smooth->SetNumberOfIterations(std::min(50, smoothing_iterations));
             smooth->BoundarySmoothingOff();
             smooth->FeatureEdgeSmoothingOff();
-            smooth->SetPassBand(0.08);
+            smooth->SetPassBand(0.02); // lower passBand => smoother surface (was 0.08, under-smoothed)
             smooth->NormalizeCoordinatesOn();
             smooth->Update();
             polyData = smooth->GetOutput();

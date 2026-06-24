@@ -503,12 +503,13 @@ function applyRenderQuality(mapper: any, quality: RenderQuality, interacting = f
 }
 
 function enableRenderAntiAliasing(genericRenderWindow: any, renderWindow: any) {
+  // FXAA only. Stacking 4x MSAA on top of FXAA for volume rendering was double
+  // anti-aliasing — high GPU cost, negligible visual gain. MSAA disabled. (O2)
   const apiWindow = genericRenderWindow?.getApiSpecificRenderWindow?.()
   apiWindow?.setUseFXAA?.(true)
-  apiWindow?.setMultiSamples?.(4)
-  apiWindow?.setMSAA?.(4)
+  apiWindow?.setMultiSamples?.(0)
   renderWindow?.setUseFXAA?.(true)
-  renderWindow?.setMultiSamples?.(4)
+  renderWindow?.setMultiSamples?.(0)
 }
 
 function applyFullVolumeViewport(renderer: any) {
@@ -979,7 +980,14 @@ function VtkJsBoneWindowViewerInner({
   const meshHookRef = useRef<MeshHookApi>(createMeshHook())
   const meshActorRef = useRef<MeshActorResult | null>(null)
   const metalActorRef = useRef<any>(null)
+  const airwayActorRef = useRef<any>(null)
+  const mandibleActorRef = useRef<any>(null)
+  const teethActorRef = useRef<any>(null)
   const [metalVisible, setMetalVisible] = useState(true)
+  const [airwayVisible, setAirwayVisible] = useState(false)
+  const [boneXray, setBoneXray] = useState(false)  // 透视：骨面半透明以显示埋入骨内的植体
+  const [mandibleVisible, setMandibleVisible] = useState(true)
+  const [teethVisible, setTeethVisible] = useState(true)
   const [canalVisible, setCanalVisible] = useState(true)
   const [roiActive, setRoiActive] = useState(false)
   const meshLifecycleRef = useRef<MeshLifecycleHandle>(createMeshLifecycle())
@@ -1067,7 +1075,7 @@ function VtkJsBoneWindowViewerInner({
   // Sync canal visibility when depth, focus, or ROI changes
   useEffect(() => {
     syncCanalVisibility()
-  }, [depth, focusMode, roiEnabledRef.current])
+  }, [depth, focusMode])
 
   const syncGhostVisibility = useCallback((state: any, forceVisible?: boolean) => {
     if (!state?.ghostActor) return
@@ -1434,10 +1442,11 @@ function VtkJsBoneWindowViewerInner({
           throw new Error('自动骨分割接口不可用，请重新构建 imaging-core 并重启桌面端')
         }
         setMeshStatusText('Native worker 正在生成临时骨分割并提取骨面…')
-        const meshThreshold = 180
-        // 根据 DICOM 厂商选择预设参数
+        // 骨/金属/气道阈值统一来自同一厂商预设，避免同一次提取内参数不一致
         const vendorPreset = resolveVendorMeshPreset(series?.manufacturer)
-        console.info('[Mesh Extraction] vendor preset:', vendorPreset.label, 'from manufacturer:', series?.manufacturer)
+        const meshThreshold = vendorPreset.boneThresholdHint
+        console.info('[Mesh Extraction] vendor preset:', vendorPreset.label, 'manufacturer:', series?.manufacturer,
+          'bone/metal/airway:', meshThreshold, vendorPreset.metalThresholdHint, vendorPreset.airwayThresholdHint)
         meshCleanup = {
           threshold: meshThreshold,
           smoothingIterations: 20,
@@ -1583,8 +1592,13 @@ function VtkJsBoneWindowViewerInner({
             metalActorRef.current = metalResult
             metalResult.actor.setVisibility(metalVisible)
             // White/metallic color for implants
-            metalResult.actor.getProperty().setColor(0.85, 0.82, 0.75)
+            // Titanium-like metallic finish — clearly distinct from the warm ivory bone.
+            metalResult.actor.getProperty().setColor(0.62, 0.69, 0.78)
             metalResult.actor.getProperty().setOpacity(1.0)
+            metalResult.actor.getProperty().setAmbient(0.20)
+            metalResult.actor.getProperty().setDiffuse(0.45)
+            metalResult.actor.getProperty().setSpecular(0.85)
+            metalResult.actor.getProperty().setSpecularPower(60)
             console.info('[Mesh Layer] metal mesh added')
           }
         } catch (e) {
@@ -1608,8 +1622,10 @@ function VtkJsBoneWindowViewerInner({
           if (awMbCheck.pass) {
             lm.addMesh('airway', awResult, state.renderer)
             // Cyan color: RGBA(0, 250, 250) — matches CDX airway preset
-            awResult.actor.getProperty().setColor(0.0, 0.98, 0.98)
-            awResult.actor.getProperty().setOpacity(0.85)
+            awResult.actor.getProperty().setColor(0.20, 0.80, 0.95)
+            awResult.actor.getProperty().setOpacity(0.35)
+            awResult.actor.setVisibility(false)
+            airwayActorRef.current = awResult
             console.info('[Mesh Layer] airway mesh added (cyan)')
           }
         } catch (e) {
@@ -1617,6 +1633,50 @@ function VtkJsBoneWindowViewerInner({
         }
       } else {
         console.info('[Mesh Layer] airway mesh not present (triangleCount=0 or threshold not set)')
+      }
+
+      // ── Mandible mesh (Q2: lower jaw rendered in a distinct color) ──
+      if (nativeResult?.mandible?.triangleCount > 0) {
+        try {
+          const mPts = new Float32Array(nativeResult.mandible.pointsBuffer)
+          const mPols = new Int32Array(nativeResult.mandible.polysBuffer)
+          if (mPts.length === 0) throw new Error('mandible pointsBuffer empty')
+          const mResult = createMeshActorFromNative(mPts, mPols, { preset: 'clinical', opacity: 0.9 })
+          const mCheck = validateMeshBoundsInVolume(mResult.actor.getBounds(), state.imagingVolume.geometry, 0.5)
+          if (mCheck.pass) {
+            lm.addMesh('mandible', mResult, state.renderer)
+            // Cool ivory for the lower jaw, distinct from the warm maxilla/skull.
+            mResult.actor.getProperty().setColor(0.72, 0.80, 0.87)
+            mResult.actor.getProperty().setOpacity(0.92)
+            mandibleActorRef.current = mResult
+            console.info('[Mesh Layer] mandible mesh added (cool)')
+          }
+        } catch (e) {
+          console.warn('[Mesh Layer] mandible mesh failed:', e)
+        }
+      }
+
+      // ── Teeth mesh (Q4: roots separated from bone via the PDL gap) ──
+      if (nativeResult?.teeth?.triangleCount > 0) {
+        try {
+          const tPts = new Float32Array(nativeResult.teeth.pointsBuffer)
+          const tPols = new Int32Array(nativeResult.teeth.polysBuffer)
+          if (tPts.length === 0) throw new Error('teeth pointsBuffer empty')
+          const tResult = createMeshActorFromNative(tPts, tPols, { preset: 'clinical', opacity: 1.0 })
+          const tCheck = validateMeshBoundsInVolume(tResult.actor.getBounds(), state.imagingVolume.geometry, 0.5)
+          if (tCheck.pass) {
+            lm.addMesh('teeth', tResult, state.renderer)
+            // Pearl/enamel tone with glossy specular, distinct from matte bone.
+            tResult.actor.getProperty().setColor(0.96, 0.94, 0.90)
+            tResult.actor.getProperty().setOpacity(1.0)
+            tResult.actor.getProperty().setSpecular(0.45)
+            tResult.actor.getProperty().setSpecularPower(40)
+            teethActorRef.current = tResult
+            console.info('[Mesh Layer] teeth mesh added (pearl)')
+          }
+        } catch (e) {
+          console.warn('[Mesh Layer] teeth mesh failed:', e)
+        }
       }
 
       setMeshProgress(100)
@@ -1640,7 +1700,7 @@ function VtkJsBoneWindowViewerInner({
       setMeshStatus('error')
       setMeshStatusText(`错误: ${err instanceof Error ? err.message : '未知'}`)
     }
-  }, [nativeVolumeHandleId, renderNow, series?.id, series?.nativeHandleId])
+  }, [metalVisible, nativeVolumeHandleId, renderNow, series?.id, series?.manufacturer, series?.nativeHandleId, toolbarMode])
 
   const toggleMeshVisibility = useCallback(() => {
     const lm = meshLifecycleRef.current
@@ -1669,8 +1729,14 @@ function VtkJsBoneWindowViewerInner({
     const lm = meshLifecycleRef.current
     lm.removeMesh('bone-surface', vtkRef.current?.renderer)
     lm.removeMesh('metal-implant', vtkRef.current?.renderer)
+    lm.removeMesh('airway', vtkRef.current?.renderer)
+    lm.removeMesh('mandible', vtkRef.current?.renderer)
+    lm.removeMesh('teeth', vtkRef.current?.renderer)
     meshActorRef.current = null
     metalActorRef.current = null
+    airwayActorRef.current = null
+    mandibleActorRef.current = null
+    teethActorRef.current = null
     setMeshStatus('idle')
     // 恢复体数据可见
     const state = vtkRef.current
@@ -2875,6 +2941,9 @@ function VtkJsBoneWindowViewerInner({
         try { meshLifecycleRef.current.clearAllMeshes(state.renderer) } catch {}
         meshActorRef.current = null
         metalActorRef.current = null
+        airwayActorRef.current = null
+        mandibleActorRef.current = null
+        teethActorRef.current = null
         // The new renderer (after rebuild) has no mesh; reset status to 'idle'
         // so the auto-trigger effect re-extracts the bone surface (M1).
         setMeshStatus('idle')
@@ -3760,13 +3829,35 @@ function VtkJsBoneWindowViewerInner({
                     <span>🧠 神经管</span>
                     <span className="text-gray-500">{pendingCanalsRef.current?.left?.points?.length ?? 0}L / {pendingCanalsRef.current?.right?.points?.length ?? 0}R 点</span>
                   </label>
+                  <label className="mt-2 flex items-center justify-between">
+                    <span>💨 气道</span>
+                    <span className="text-gray-500">{airwayActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                  </label>
+                  <label className="mt-2 flex items-center justify-between">
+                    <span>🦷 下颌骨</span>
+                    <span className="text-gray-500">{mandibleActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                  </label>
+                  <label className="mt-2 flex items-center justify-between">
+                    <span>🦷 牙齿</span>
+                    <span className="text-gray-500">{teethActorRef.current?.polyData?.getPolys?.()?.getNumberOfCells?.() ?? 0} 三角面</span>
+                  </label>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" onClick={toggleMeshVisibility} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">骨面 {meshActorRef.current?.actor?.getVisibility?.() ? '●' : '○'}</button>
+                  <button type="button" onClick={() => { const v = !boneXray; setBoneXray(v); meshActorRef.current?.actor?.getProperty?.()?.setOpacity?.(v ? 0.38 : 0.90); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">透视 {boneXray ? '●' : '○'}</button>
                   {metalActorRef.current && (
                     <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">植体 {metalVisible ? '●' : '○'}</button>
                   )}
                   <button type="button" onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">神经管</button>
+                  {airwayActorRef.current && (
+                    <button type="button" onClick={() => { const v = !airwayVisible; setAirwayVisible(v); airwayActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">气道 {airwayVisible ? '●' : '○'}</button>
+                  )}
+                  {mandibleActorRef.current && (
+                    <button type="button" onClick={() => { const v = !mandibleVisible; setMandibleVisible(v); mandibleActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">下颌骨 {mandibleVisible ? '●' : '○'}</button>
+                  )}
+                  {teethActorRef.current && (
+                    <button type="button" onClick={() => { const v = !teethVisible; setTeethVisible(v); teethActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">牙齿 {teethVisible ? '●' : '○'}</button>
+                  )}
                   <button type="button" onClick={removeCurrentMesh} className="rounded bg-red-950/70 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-900/80">删除全部</button>
                 </div>
               </div>
@@ -4206,6 +4297,10 @@ function VtkJsBoneWindowViewerInner({
               )}
               <button type="button" onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }}
                 className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">神经管</button>
+              {airwayActorRef.current && (
+                <button type="button" onClick={() => { const v = !airwayVisible; setAirwayVisible(v); airwayActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }}
+                  className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">气道 {airwayVisible ? '●' : '○'}</button>
+              )}
               <button type="button" onClick={removeCurrentMesh}
                 className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">删除</button>
             </div>

@@ -139,6 +139,8 @@ pub struct LayeredMeshNapiResult {
     pub metal: NativeMeshPayload,
     pub metrics_json: String,
     pub airway: Option<NativeMeshPayload>,
+    pub mandible: Option<NativeMeshPayload>,
+    pub teeth: Option<NativeMeshPayload>,
 }
 
 /// Convert Vec<i32> (triangle indices) to binary Buffer of little-endian i32 bytes.
@@ -289,6 +291,49 @@ pub fn native_extract_labelmap_mesh(
     })
 }
 
+/// 6-connected binary erosion: a foreground voxel survives only if all 6 face
+/// neighbours are foreground. Opens thin gaps such as the periodontal ligament.
+fn erode_once_6(mask: &[u8], dx: usize, dy: usize, dz: usize) -> Vec<u8> {
+    let mut out = vec![0u8; mask.len()];
+    for z in 0..dz {
+        for y in 0..dy {
+            for x in 0..dx {
+                let i = z * dx * dy + y * dx + x;
+                if mask[i] == 0 { continue; }
+                let keep = x > 0 && mask[i - 1] != 0
+                    && x + 1 < dx && mask[i + 1] != 0
+                    && y > 0 && mask[i - dx] != 0
+                    && y + 1 < dy && mask[i + dx] != 0
+                    && z > 0 && mask[i - dx * dy] != 0
+                    && z + 1 < dz && mask[i + dx * dy] != 0;
+                if keep { out[i] = 1; }
+            }
+        }
+    }
+    out
+}
+
+/// 6-connected dilation constrained to `within` (morphological reconstruction step).
+fn dilate_once_6_within(mask: &[u8], within: &[u8], dx: usize, dy: usize, dz: usize) -> Vec<u8> {
+    let mut out = mask.to_vec();
+    for z in 0..dz {
+        for y in 0..dy {
+            for x in 0..dx {
+                let i = z * dx * dy + y * dx + x;
+                if out[i] != 0 || within[i] == 0 { continue; }
+                let on = (x > 0 && mask[i - 1] != 0)
+                    || (x + 1 < dx && mask[i + 1] != 0)
+                    || (y > 0 && mask[i - dx] != 0)
+                    || (y + 1 < dy && mask[i + dx] != 0)
+                    || (z > 0 && mask[i - dx * dy] != 0)
+                    || (z + 1 < dz && mask[i + dx * dy] != 0);
+                if on { out[i] = 1; }
+            }
+        }
+    }
+    out
+}
+
 /// Create a transient binary bone labelmap from the loaded volume, then run
 /// the same direction-aware native VTK labelmap pipeline used by saved edits.
 #[napi]
@@ -321,7 +366,12 @@ pub fn native_extract_auto_bone_mesh(
     };
 
     let mut effective_metal_threshold = metal_threshold.filter(|v| v.is_finite()).unwrap_or(2500.0);
-    let effective_threshold = threshold.filter(|value| value.is_finite()).unwrap_or_else(|| {
+    // ── Bone threshold: adaptive (data-driven) primary, vendor hint as prior/guard (P1) ──
+    // Derive the threshold from THIS volume's own histogram so it is robust across
+    // vendors and un-calibrated CBCT, and keep it consistent with the volume-rendering
+    // transfer function (also percentile-driven). The vendor hint is only a sanity prior.
+    let vendor_bone_prior = threshold.filter(|value| value.is_finite());
+    let adaptive_threshold = {
         let step = (volume.data.len() / 500_000).max(1);
         let mut sample: Vec<i16> = volume.data.iter().step_by(step).copied().collect();
         sample.sort_unstable();
@@ -330,18 +380,24 @@ pub fn native_extract_auto_bone_mesh(
         let p50 = at(0.50);
         let p95 = at(0.95);
         let percentile_threshold = (p50 + 0.45 * (p95 - p50)).max(p20);
-        // Otsu 交叉验证：当百分位阈值与 Otsu 偏差超过 50% 时，取两者中值
         let otsu_val = otsu_threshold(&sample, 256);
         let avg = (percentile_threshold + otsu_val) / 2.0;
         let diff_ratio = if avg > 1.0 { (percentile_threshold - otsu_val).abs() / avg } else { 0.0 };
-        if diff_ratio > 0.50 {
-            println!("[Mesh Extraction] threshold disparity: percentile={:.1} otsu={:.1} ratio={:.2} — using average={:.1}",
-                percentile_threshold, otsu_val, diff_ratio, avg);
-            avg
-        } else {
-            percentile_threshold
+        if diff_ratio > 0.50 { avg } else { percentile_threshold }
+    };
+    let effective_threshold = match vendor_bone_prior {
+        Some(prior) if prior > 0.0 => {
+            if adaptive_threshold <= 0.0 || adaptive_threshold > prior * 4.0 || adaptive_threshold < prior * 0.25 {
+                let blended = (adaptive_threshold.max(0.0) + prior) / 2.0;
+                println!("[Mesh Extraction] adaptive bone {:.1} implausible vs vendor prior {:.1} - blending to {:.1}", adaptive_threshold, prior, blended);
+                blended
+            } else {
+                adaptive_threshold
+            }
         }
-    });
+        _ => adaptive_threshold,
+    };
+    println!("[Mesh Extraction] bone threshold: adaptive={:.1} vendor_prior={:?} effective={:.1}", adaptive_threshold, vendor_bone_prior, effective_threshold);
 
     // ── Scalar range diagnostics ──
     let scalar_min = *volume.data.iter().min().unwrap_or(&0);
@@ -413,7 +469,11 @@ pub fn native_extract_auto_bone_mesh(
             sorted.sort_by(|a, b| b.1.cmp(&a.1));
             let keep_ids: std::collections::HashSet<usize> = sorted.iter()
                 .take(if keep_n > 0 { keep_n } else { sorted.len() })
-                .map(|(idx, _)| *idx)
+                // component_sizes is index k -> component id (k+1); component_map
+                // stores 1-based ids. Add 1 so keep_ids matches the map, otherwise
+                // the off-by-one keeps the wrong (tiny) components and the bone/
+                // airway surface comes out nearly empty.
+                .map(|(idx, _)| *idx + 1)
                 .collect();
             let component_map = mesh_export::compute_component_map(&cropped, dx, dy, dz, &components);
             let total_before = components.len();
@@ -435,9 +495,31 @@ pub fn native_extract_auto_bone_mesh(
         return Err(napi::Error::from_reason("bone labelmap empty after cleanup"));
     }
 
-    // ── Bone mesh ──
+    // ── Split the lower jaw (mandible) for distinct coloring (Q2) ──
+    // The mandible is anatomically a separate bone, so in the labelmap it is a
+    // separate connected component. Largest component = primary bone (maxilla+skull),
+    // second-largest (if sizeable) = mandible. Smaller components stay with primary.
+    let (bone_primary, mandible_mask): (Vec<u8>, Option<Vec<u8>>) = {
+        let comps = mesh_export::connected_components_3d(&bone_filtered, dx, dy, dz);
+        let mut order: Vec<(usize, usize)> = comps.iter().enumerate().map(|(i, &c)| (i, c)).collect();
+        order.sort_by(|a, b| b.1.cmp(&a.1));
+        if order.len() >= 2 && order[1].1 >= 5000 {
+            let cmap = mesh_export::compute_component_map(&bone_filtered, dx, dy, dz, &[]);
+            let mand_id = order[1].0 + 1; // component ids are 1-based (idx+1)
+            let primary: Vec<u8> = bone_filtered.iter().enumerate()
+                .map(|(i, &v)| if v != 0 && cmap[i] != mand_id { 1u8 } else { 0u8 }).collect();
+            let mandible: Vec<u8> = bone_filtered.iter().enumerate()
+                .map(|(i, &v)| if v != 0 && cmap[i] == mand_id { 1u8 } else { 0u8 }).collect();
+            println!("[Mesh Extraction] jaw split: mandible component voxels={}", order[1].1);
+            (primary, Some(mandible))
+        } else {
+            (bone_filtered.clone(), None)
+        }
+    };
+
+    // ── Bone mesh (primary = maxilla + skull) ──
     let mut bone_result = mesh_export::extract_labelmap_mesh_ffi(
-        &bone_filtered,
+        &bone_primary,
         [dx as i32, dy as i32, dz as i32],
         [volume.spacing.0, volume.spacing.1, volume.spacing.2],
         volume.origin,
@@ -534,7 +616,29 @@ pub fn native_extract_auto_bone_mesh(
             .collect();
         let aw_foreground = aw_labels.iter().filter(|&&v| v == 1).count();
         println!("[Mesh Extraction] airway foreground voxels: {}", aw_foreground);
-        let aw_filtered = filter_channel(&aw_labels, Some(2), Some(4), Some(200), "airway")?;
+        // Remove external air: any air component touching the volume boundary is the
+        // air *around* the patient (a huge box), not the internal airway lumen. Drop
+        // boundary-connected components so only the internal airway remains.
+        let aw_internal: Vec<u8> = {
+            let cmap = mesh_export::compute_component_map(&aw_labels, dx, dy, dz, &[]);
+            let mut boundary_ids: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            for z in 0..dz {
+                for y in 0..dy {
+                    for x in 0..dx {
+                        if x == 0 || x == dx - 1 || y == 0 || y == dy - 1 || z == 0 || z == dz - 1 {
+                            let i = z * dx * dy + y * dx + x;
+                            if cmap[i] != 0 { boundary_ids.insert(cmap[i]); }
+                        }
+                    }
+                }
+            }
+            aw_labels.iter().enumerate()
+                .map(|(i, &v)| if v != 0 && !boundary_ids.contains(&cmap[i]) { 1u8 } else { 0u8 })
+                .collect()
+        };
+        let aw_internal_fg = aw_internal.iter().filter(|&&v| v == 1).count();
+        println!("[Mesh Extraction] airway internal voxels (external air removed): {}", aw_internal_fg);
+        let aw_filtered = filter_channel(&aw_internal, Some(2), Some(1), Some(200), "airway")?;
         if aw_filtered.iter().filter(|&&v| v == 1).count() > 0 {
             let mut aw_result = mesh_export::extract_labelmap_mesh_ffi(
                 &aw_filtered,
@@ -568,6 +672,84 @@ pub fn native_extract_auto_bone_mesh(
         None
     };
 
+    // ── Mandible mesh (Q2) ──
+    let mandible = if let Some(mand_mask) = mandible_mask {
+        match mesh_export::extract_labelmap_mesh_ffi(
+            &mand_mask,
+            [dx as i32, dy as i32, dz as i32],
+            [volume.spacing.0, volume.spacing.1, volume.spacing.2],
+            volume.origin, volume.direction, 1,
+            smoothing_iterations.unwrap_or(20),
+        ) {
+            Ok(m) => {
+                let pc = (m.points.len() / 3) as u32;
+                let tc = (m.polys.len() / 3) as u32;
+                let bo = compute_bounds_f32(&m.points);
+                let bytes = unsafe { std::slice::from_raw_parts(m.points.as_ptr() as *const u8, m.points.len() * 4) };
+                println!("[Mesh Extraction] mandible mesh: {} pts, {} tris", pc, tc);
+                Some(NativeMeshPayload {
+                    points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
+                    polys: i32_polys_to_buffer(&m.polys),
+                    point_count: pc, triangle_count: tc, bounds: bo,
+                })
+            }
+            Err(e) => { println!("[Mesh Extraction] mandible mesh failed: {}", e); None }
+        }
+    } else { None };
+
+    // ── Channel 4: Teeth/roots separated from bone via the PDL gap (Q4 v1) ──
+    // Teeth share alveolar-bone density, but the periodontal ligament is a thin
+    // low-density gap around the root. A 1-voxel erosion opens that gap so teeth
+    // become connected components distinct from bone; components that contain a
+    // high-density enamel seed are teeth, reconstructed by dilating back twice.
+    let teeth = {
+        let enamel_thr = (effective_metal_threshold * 0.80).max(effective_threshold + 350.0);
+        let eroded = erode_once_6(&bone_filtered, dx, dy, dz);
+        let cmap = mesh_export::compute_component_map(&eroded, dx, dy, dz, &[]);
+        let mut teeth_ids: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for i in 0..eroded.len() {
+            if eroded[i] != 0 {
+                let f = volume.data[i] as f64;
+                if f >= enamel_thr && f < effective_metal_threshold { teeth_ids.insert(cmap[i]); }
+            }
+        }
+        if teeth_ids.is_empty() {
+            println!("[Mesh Extraction] teeth: no enamel-seeded components (enamel_thr={:.0})", enamel_thr);
+            None
+        } else {
+            let teeth_eroded: Vec<u8> = (0..eroded.len())
+                .map(|i| if eroded[i] != 0 && teeth_ids.contains(&cmap[i]) { 1u8 } else { 0u8 })
+                .collect();
+            let recon1 = dilate_once_6_within(&teeth_eroded, &bone_filtered, dx, dy, dz);
+            let teeth_mask = dilate_once_6_within(&recon1, &bone_filtered, dx, dy, dz);
+            let teeth_fg = teeth_mask.iter().filter(|&&v| v == 1).count();
+            println!("[Mesh Extraction] teeth: seeded components={} voxels={} enamel_thr={:.0}", teeth_ids.len(), teeth_fg, enamel_thr);
+            if teeth_fg > 500 {
+                match mesh_export::extract_labelmap_mesh_ffi(
+                    &teeth_mask,
+                    [dx as i32, dy as i32, dz as i32],
+                    [volume.spacing.0, volume.spacing.1, volume.spacing.2],
+                    volume.origin, volume.direction, 1,
+                    smoothing_iterations.unwrap_or(20),
+                ) {
+                    Ok(t) => {
+                        let pc = (t.points.len() / 3) as u32;
+                        let tc = (t.polys.len() / 3) as u32;
+                        let bo = compute_bounds_f32(&t.points);
+                        let bytes = unsafe { std::slice::from_raw_parts(t.points.as_ptr() as *const u8, t.points.len() * 4) };
+                        println!("[Mesh Extraction] teeth mesh: {} pts, {} tris", pc, tc);
+                        Some(NativeMeshPayload {
+                            points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
+                            polys: i32_polys_to_buffer(&t.polys),
+                            point_count: pc, triangle_count: tc, bounds: bo,
+                        })
+                    }
+                    Err(e) => { println!("[Mesh Extraction] teeth mesh failed: {}", e); None }
+                }
+            } else { None }
+        }
+    };
+
     let metrics_json = serde_json::to_string(&bone_result.metrics)
         .unwrap_or_else(|_| "{}".to_string());
 
@@ -577,7 +759,7 @@ pub fn native_extract_auto_bone_mesh(
         metal_point_count, metal_triangle_count);
     println!("[Mesh Native] metrics_json length: {}", metrics_json.len());
 
-    Ok(LayeredMeshNapiResult { bone, metal, metrics_json, airway })
+    Ok(LayeredMeshNapiResult { bone, metal, metrics_json, airway, mandible, teeth })
 }
 
 #[napi]

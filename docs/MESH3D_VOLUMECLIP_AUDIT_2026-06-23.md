@@ -154,3 +154,25 @@
 2. **3D骨面（S1）**：用含种植体的病例，确认金属层（白色）与气道层正确显示。
 3. **模式来回切换（S2/M1/S3）**：在「3D骨面 / 内部观察 3D / 全景」间多次切换并切换病例，确认无内存持续增长、骨面能自动重建。
 4. 本机无 tsc/esbuild，未跑类型检查；请在你的环境 `npm run build`（或 typecheck）后再做上述验证。
+
+
+---
+
+## 七、修复记录（第二批 · 2026-06-23）
+
+延续审计后续，补完中等严重度（M）项与一处优化（O5）。均已 tsc 验证：总错误 157→154（修掉双层包装 2 个 + 越界属性 1 个既有类型错误），零新增。
+
+| 编号 | 状态 | 文件 | 改动 |
+|---|---|---|---|
+| **M2** | ✅ 已修 | `MeshCache.ts` / `MeshPipelineController.ts` | 缓存加 `MAX_CACHE_ENTRIES=16` 上限 + 最旧淘汰，消除无界增长；移除 controller 里"靠巧合工作"的双层 `{result,timestamp}` 包装，直接存取 `MeshExtractResult`（同时修掉 2 个既有类型错误） |
+| **M6** | ✅ 已修 | `VtkJsBoneWindowViewer.tsx` | `triggerMeshExtraction` 的 useCallback 依赖补回实际读取的 `metalVisible / series?.manufacturer / toolbarMode`，消除 stale-closure（金属可见性、厂商预设、模式判断不再用过期快照） |
+| **M7** | ✅ 已修 | `VtkJsBoneWindowViewer.tsx` | 从 useEffect 依赖数组移除无效的 `roiEnabledRef.current`（ref 放依赖无意义） |
+| **O5** | ✅ 已修 | `MeshExtractionHook.ts` | 删除 `extractMesh` 忽略的死参数 `targetTriangles`(越界属性类型错误)、`smoothPasses` |
+
+### 暂缓（记录原因，留待专门一轮）
+- **M8**（顶层 `window.debugXXX=` 每次 render 重新赋值）：涉及十余处、分散在 196KB 活文件中的大范围重构，仅 DEV 期 cosmetic，风险/收益不划算，单独一轮处理。
+- **O1**（JS 端 decimation/补洞/去孤岛空操作）：非实时路径（实时走 native worker），已有注释说明；要么接 worker、要么整体移除，属设计决策。
+- **O2**（FXAA+MSAA 双抗锯齿）：会改变渲染抗锯齿外观，刻意留到 DICOM 验证之后单独做，避免干扰对 P0/P1 修复的肉眼判读。
+- **O3**（scalarStats 主线程排序）：移到 worker 改动较大、收益有限（有 WeakMap 缓存），低优先。
+- **O4**（MeshExtractionHook/LOD 模块级单例）：多实例串扰，非实时主路径，低影响，低优先。
+

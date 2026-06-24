@@ -22,11 +22,11 @@ export interface BoneMaterialProfile {
 
 export const BONE_MATERIALS: Record<BoneColorPreset, BoneMaterialProfile> = {
   clinical: {
-    color: [0.894, 0.843, 0.710],    // #E4D7B5 — warm clinical bone
-    ambient: 0.15,
-    diffuse: 0.80,
-    specular: 0.25,
-    specularPower: 20,
+    color: [0.912, 0.876, 0.784],    // warm ivory bone — clean, matte
+    ambient: 0.22,
+    diffuse: 0.82,
+    specular: 0.10,
+    specularPower: 12,
     label: '临床骨色',
   },
   ivory: {

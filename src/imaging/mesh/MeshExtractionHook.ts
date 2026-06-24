@@ -69,8 +69,6 @@ export function createMeshHook(): MeshHookApi {
         roi: roiVoxel,
         spacing: imageData.getSpacing?.() as [number, number, number] | undefined,
         threshold: currentThreshold,
-        targetTriangles: 80000,
-        smoothPasses: 20,
         quality: opts?.quality ?? 'balanced',
       }
 

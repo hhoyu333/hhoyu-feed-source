@@ -37,6 +37,8 @@ export function createMeshKey(params: {
 
 let store = new Map<string, CacheEntry>()
 let totalHits = 0
+// Bounded to avoid unbounded memory growth — each entry holds full polyData. (M2)
+const MAX_CACHE_ENTRIES = 16
 
 export function createMeshCache(): MeshCacheStore {
   return {
@@ -57,6 +59,11 @@ export function createMeshCache(): MeshCacheStore {
     },
 
     set(key: string, result: MeshExtractResult): void {
+      // Evict the oldest entry (Map preserves insertion order) when at capacity. (M2)
+      if (!store.has(key) && store.size >= MAX_CACHE_ENTRIES) {
+        const oldest = store.keys().next().value
+        if (oldest !== undefined) store.delete(oldest)
+      }
       store.set(key, {
         result,
         timestamp: Date.now(),

@@ -33,17 +33,19 @@ export function createMeshController(): MeshPipelineHandle {
 
   function getCached(volumeId: string, threshold: number, hash: string, spacing?: [number,number,number]): MeshExtractResult | null {
     const key = cacheKey(volumeId, threshold, hash, spacing)
-    const entry = cache.get(key)
-    if (entry) {
+    // MeshCache.get already returns the MeshExtractResult directly; the previous
+    // entry.result double-wrap only worked by accident and broke the types. (M2)
+    const cached = cache.get(key)
+    if (cached) {
       if (import.meta.env.DEV) console.log('[MeshPipeline] cache hit:', key)
-      return entry.result
+      return cached
     }
     return null
   }
 
   function setCache(volumeId: string, threshold: number, hash: string, result: MeshExtractResult): void {
     const key = cacheKey(volumeId, threshold, hash)
-    cache.set(key, { result, timestamp: Date.now() })
+    cache.set(key, result)
   }
 
   async function executeExtraction(

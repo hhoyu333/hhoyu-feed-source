@@ -48,8 +48,8 @@ function normalizePayload(payload: any): LayeredMeshPayload {
   return {
     pointsBuffer: pb,
     polysBuffer: plb,
-    pointCount: payload.point_count,
-    triangleCount: payload.triangle_count,
+    pointCount: payload.pointCount ?? payload.point_count,
+    triangleCount: payload.triangleCount ?? payload.triangle_count,
     bounds: Array.isArray(payload.bounds) && payload.bounds.length === 6
       ? payload.bounds as number[]
       : null,
@@ -93,7 +93,7 @@ const handlers: Record<string, Handler> = {
       keepLargestComponents, minComponentVoxelCount, metalThreshold, airwayThreshold,
     )
     // Guard: verify new LayeredMeshNapiResult format
-    if (!native || !native.bone || !native.metal || typeof native.metrics_json !== 'string') {
+    if (!native || !native.bone || !native.metal || typeof (native.metricsJson ?? native.metrics_json) !== 'string') {
       console.warn('[Mesh Worker] native result KEYS:', Object.keys(native || {}), 'types:', Object.keys(native || {}).map(k => typeof (native as any)[k] + '/' + ((native as any)[k]?.constructor?.name || 'unknown')))
       // Fallback: detect old MeshRefineNapiResult format by checking for old-style .ok field or .points (TypedArray)
       const hasOldFormatPoints = native && (
@@ -150,9 +150,9 @@ const handlers: Record<string, Handler> = {
       )
     }
     console.log('[Mesh Worker] native bone:', native.bone.points.byteLength, 'bytes,',
-      native.bone.triangle_count, 'tris')
+      (native.bone.triangleCount ?? native.bone.triangle_count), 'tris')
     console.log('[Mesh Worker] native metal:', native.metal.points.byteLength, 'bytes,',
-      native.metal.triangle_count, 'tris')
+      (native.metal.triangleCount ?? native.metal.triangle_count), 'tris')
 
     const bone = normalizePayload(native.bone)
     const metal = normalizePayload(native.metal)
@@ -164,10 +164,22 @@ const handlers: Record<string, Handler> = {
     if (native.airway) {
       airway = normalizePayload(native.airway)
       console.log('[Mesh Worker] native airway:', native.airway.points.byteLength, 'bytes,',
-        native.airway.triangle_count, 'tris')
+        (native.airway.triangleCount ?? native.airway.triangle_count), 'tris')
     }
 
-    const metrics = JSON.parse(native.metrics_json)
+    // Mandible channel (optional) — lower jaw split for distinct coloring
+    let mandible: LayeredMeshPayload | null = null
+    if (native.mandible) {
+      mandible = normalizePayload(native.mandible)
+    }
+
+    // Teeth channel (optional) — roots separated from bone via the PDL gap
+    let teeth: LayeredMeshPayload | null = null
+    if (native.teeth) {
+      teeth = normalizePayload(native.teeth)
+    }
+
+    const metrics = JSON.parse(native.metricsJson ?? native.metrics_json)
 
     // Collect all non-empty ArrayBuffers for transfer
     const transferables: ArrayBuffer[] = [bone.pointsBuffer, bone.polysBuffer]
@@ -175,8 +187,12 @@ const handlers: Record<string, Handler> = {
     if (metal.polysBuffer.byteLength > 0) transferables.push(metal.polysBuffer)
     if (airway?.pointsBuffer.byteLength ?? 0 > 0) transferables.push(airway!.pointsBuffer)
     if (airway?.polysBuffer.byteLength ?? 0 > 0) transferables.push(airway!.polysBuffer)
+    if (mandible?.pointsBuffer.byteLength ?? 0 > 0) transferables.push(mandible!.pointsBuffer)
+    if (mandible?.polysBuffer.byteLength ?? 0 > 0) transferables.push(mandible!.polysBuffer)
+    if (teeth?.pointsBuffer.byteLength ?? 0 > 0) transferables.push(teeth!.pointsBuffer)
+    if (teeth?.polysBuffer.byteLength ?? 0 > 0) transferables.push(teeth!.polysBuffer)
 
-    return { bone, metal, airway, metrics, _transferables: transferables }
+    return { bone, metal, airway, mandible, teeth, metrics, _transferables: transferables }
   },
 }
 
