@@ -70,6 +70,7 @@ import { resolveVendorMeshPreset } from '../../services/dicom/vendorMeshPresets'
 
 // ── Mesh pipeline imports ──
 import { createMeshHook, type MeshHookApi } from '../../imaging/mesh/MeshExtractionHook'
+import { saveMeshToDisk, loadMeshFromDisk } from '../../services/dicom/meshDiskCache'
 import { createMeshActorFromNative, type MeshActorResult } from '../../imaging/mesh/vtk/VtkJsMeshActorFactory'
 import { createMeshLifecycle, type MeshLifecycleHandle } from '../../imaging/mesh/MeshLifecycleManager'
 
@@ -494,6 +495,11 @@ function getScalarStats(scalarData: ArrayLike<number>): ScalarStats | null {
   }
   return stats
 }
+
+// ── In-memory 3D bone-mesh cache (keyed by series). Survives mode switches and
+// component remounts within a session, so switching 全景/植入 ↔ 内部观察3D ↔ 3D骨面
+// for the same patient reuses the extracted mesh instead of regenerating it. ──
+const meshExtractionCache = new Map<string, any>()
 
 function applyRenderQuality(mapper: any, quality: RenderQuality, interacting = false) {
   const applied = applyVtkVolumeQuality(mapper, quality, interacting)
@@ -1354,6 +1360,23 @@ function VtkJsBoneWindowViewerInner({
       state.mapper.removeAllClippingPlanes()
       if (shouldClip) state.mapper.addClippingPlane(state.clipPlane)
       state.clipAttached = shouldClip
+      // ── Cut-open internal detail ──
+      // Enable gradient-magnitude opacity while clipping so the cut surface reveals
+      // INTERNAL structure (pulp chamber, trabecular bone, implant screw cavity):
+      // homogeneous interiors stay transparent, density boundaries become opaque.
+      // Disabled when not clipping to keep the outer surface smooth/solid.
+      const prop = state.volumeActor?.getProperty?.()
+      if (prop) {
+        prop.setUseGradientOpacity?.(0, shouldClip)
+        if (shouldClip) {
+          // Boundary-emphasis ramp (raw-scalar gradient): flat interior → transparent,
+          // strong edges → opaque. Tune these 4 numbers to taste.
+          prop.setGradientOpacityMinimumValue?.(0, 4)
+          prop.setGradientOpacityMinimumOpacity?.(0, 0.0)
+          prop.setGradientOpacityMaximumValue?.(0, 160)
+          prop.setGradientOpacityMaximumOpacity?.(0, 1.0)
+        }
+      }
     }
     updatePlaneSource(state.planeSource, imageData, origin, normal)
     state.planeActor.setVisibility(shouldClip)
@@ -1432,7 +1455,16 @@ function VtkJsBoneWindowViewerInner({
         metalThreshold?: number
         airwayThreshold?: number
       } | null = null
-      if (entry?.binaryPath) {
+      let reuseResult: any = meshExtractionCache.get(seriesId)
+      if (!reuseResult) {
+        reuseResult = await loadMeshFromDisk(seriesId)
+        if (reuseResult) meshExtractionCache.set(seriesId, reuseResult)
+      }
+      if (reuseResult) {
+        console.info('[Mesh Cache] reusing 3D bone mesh for series', seriesId)
+        setMeshStatusText('复用已保存的 3D骨面（无需重新生成）…')
+        nativeResult = reuseResult
+      } else if (entry?.binaryPath) {
         if (!imagingApi?.extractLabelmapMesh) throw new Error('桌面原生 Labelmap 网格接口不可用，请重新构建 imaging-core')
         setMeshStatusText('Native VTK 正在从已保存 Labelmap 提取骨面…')
         nativeResult = await imagingApi.extractLabelmapMesh(entry, 1, 20)
@@ -1482,6 +1514,12 @@ function VtkJsBoneWindowViewerInner({
       const isOld = !!(nativeResult?.points)
       if (!isLayered && !isOld) {
         throw new Error(nativeResult?.error || 'Native VTK 未返回有效骨面')
+      }
+      // Cache the validated native result (memory + disk) so re-entering 3D骨面 for the
+      // same series — even after an app restart — reuses it instead of re-extracting.
+      if (!reuseResult) {
+        meshExtractionCache.set(seriesId, nativeResult)
+        void saveMeshToDisk(seriesId, nativeResult)
       }
       const bonePoints = isLayered
         ? new Float32Array(nativeResult.bone.pointsBuffer)
@@ -2664,8 +2702,13 @@ function VtkJsBoneWindowViewerInner({
         left: createNerveCanalTube({ side: 'left', points: [], radius: 1.5, visible: false }),
         right: createNerveCanalTube({ side: 'right', points: [], radius: 1.5, visible: false }),
       }
-      overlayRenderer.addActor(canalTubes.left.actor)
-      overlayRenderer.addActor(canalTubes.right.actor)
+      // Volume mode (内部观察 3D): add the nerve to the MAIN renderer (same scene as the
+      // volume) so it is depth-occluded by the jaw and sits INSIDE it — matching how
+      // PanoramicViewer adds the tube to its Cornerstone3D viewport. Mesh mode keeps it
+      // on the overlay so it stays visible through the opaque bone surface.
+      const canalRenderer = toolbarMode === 'volume' ? renderer : overlayRenderer
+      canalRenderer.addActor(canalTubes.left.actor)
+      canalRenderer.addActor(canalTubes.right.actor)
       const roiEdit = createRoiEditVtkResources(overlayRenderer)
       const coordinateMarkerSource = vtkSphereSource.newInstance({
         radius: 1.2,
@@ -2949,6 +2992,7 @@ function VtkJsBoneWindowViewerInner({
         setMeshStatus('idle')
         ;(['left', 'right'] as const).forEach(side => {
           const tube = state.canalTubes[side]
+          state.renderer.removeActor(tube.actor)
           state.overlayRenderer.removeActor(tube.actor)
           deleteNerveCanalTube(tube)
         })

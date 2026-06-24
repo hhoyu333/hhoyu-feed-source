@@ -291,49 +291,6 @@ pub fn native_extract_labelmap_mesh(
     })
 }
 
-/// 6-connected binary erosion: a foreground voxel survives only if all 6 face
-/// neighbours are foreground. Opens thin gaps such as the periodontal ligament.
-fn erode_once_6(mask: &[u8], dx: usize, dy: usize, dz: usize) -> Vec<u8> {
-    let mut out = vec![0u8; mask.len()];
-    for z in 0..dz {
-        for y in 0..dy {
-            for x in 0..dx {
-                let i = z * dx * dy + y * dx + x;
-                if mask[i] == 0 { continue; }
-                let keep = x > 0 && mask[i - 1] != 0
-                    && x + 1 < dx && mask[i + 1] != 0
-                    && y > 0 && mask[i - dx] != 0
-                    && y + 1 < dy && mask[i + dx] != 0
-                    && z > 0 && mask[i - dx * dy] != 0
-                    && z + 1 < dz && mask[i + dx * dy] != 0;
-                if keep { out[i] = 1; }
-            }
-        }
-    }
-    out
-}
-
-/// 6-connected dilation constrained to `within` (morphological reconstruction step).
-fn dilate_once_6_within(mask: &[u8], within: &[u8], dx: usize, dy: usize, dz: usize) -> Vec<u8> {
-    let mut out = mask.to_vec();
-    for z in 0..dz {
-        for y in 0..dy {
-            for x in 0..dx {
-                let i = z * dx * dy + y * dx + x;
-                if out[i] != 0 || within[i] == 0 { continue; }
-                let on = (x > 0 && mask[i - 1] != 0)
-                    || (x + 1 < dx && mask[i + 1] != 0)
-                    || (y > 0 && mask[i - dx] != 0)
-                    || (y + 1 < dy && mask[i + dx] != 0)
-                    || (z > 0 && mask[i - dx * dy] != 0)
-                    || (z + 1 < dz && mask[i + dx * dy] != 0);
-                if on { out[i] = 1; }
-            }
-        }
-    }
-    out
-}
-
 /// Create a transient binary bone labelmap from the loaded volume, then run
 /// the same direction-aware native VTK labelmap pipeline used by saved edits.
 #[napi]
@@ -495,25 +452,98 @@ pub fn native_extract_auto_bone_mesh(
         return Err(napi::Error::from_reason("bone labelmap empty after cleanup"));
     }
 
-    // ── Split the lower jaw (mandible) for distinct coloring (Q2) ──
-    // The mandible is anatomically a separate bone, so in the labelmap it is a
-    // separate connected component. Largest component = primary bone (maxilla+skull),
-    // second-largest (if sizeable) = mandible. Smaller components stay with primary.
+    // ── Teeth (crown+root) separated from bone via the PDL gap (Q4) ──
+    // The periodontal ligament is a thin low-density gap around the root. A 1-voxel
+    // erosion opens that gap so teeth become connected components distinct from bone;
+    // components containing a high-density enamel seed are teeth, reconstructed by
+    // dilating back twice. Computed first so it can be subtracted from bone/mandible.
+    let teeth_mask: Option<Vec<u8>> = {
+        let enamel_thr = (effective_metal_threshold * 0.80).max(effective_threshold + 350.0);
+        // Marker-controlled region growing: grow from enamel crown seeds through the bone
+        // band, stopping at a sharp local density drop (the tooth/bone interface ~ the PDL
+        // ridge). The LOCAL gradient catches even a partially-resolved PDL, unlike a global
+        // threshold — this is the implementable core of marker-controlled watershed.
+        let grad_barrier = ((effective_metal_threshold - effective_threshold) * 0.18).max(180.0);
+        let mut tmask: Vec<u8> = vec![0u8; bone_filtered.len()];
+        let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        for i in 0..bone_filtered.len() {
+            if bone_filtered[i] != 0 {
+                let f = volume.data[i] as f64;
+                if f >= enamel_thr && f < effective_metal_threshold { tmask[i] = 1; queue.push_back(i); }
+            }
+        }
+        let seed_count = queue.len();
+        if seed_count == 0 {
+            println!("[Mesh Extraction] teeth: no enamel crown seeds (enamel_thr={:.0})", enamel_thr);
+            None
+        } else {
+            while let Some(i) = queue.pop_front() {
+                let x = i % dx; let y = (i / dx) % dy; let z = i / (dx * dy);
+                let fi = volume.data[i] as f64;
+                let mut nb: [Option<usize>; 6] = [None; 6];
+                if x > 0 { nb[0] = Some(i - 1); }
+                if x + 1 < dx { nb[1] = Some(i + 1); }
+                if y > 0 { nb[2] = Some(i - dx); }
+                if y + 1 < dy { nb[3] = Some(i + dx); }
+                if z > 0 { nb[4] = Some(i - dx * dy); }
+                if z + 1 < dz { nb[5] = Some(i + dx * dy); }
+                for opt in nb.iter() {
+                    if let Some(ni) = *opt {
+                        if tmask[ni] == 0 && bone_filtered[ni] != 0 {
+                            let fnb = volume.data[ni] as f64;
+                            if (fi - fnb).abs() < grad_barrier { tmask[ni] = 1; queue.push_back(ni); }
+                        }
+                    }
+                }
+            }
+            let fg = tmask.iter().filter(|&&v| v == 1).count();
+            let bone_fg = bone_filtered.iter().filter(|&&v| v == 1).count().max(1);
+            let grab_ratio = fg as f64 / bone_fg as f64;
+            println!("[Mesh Extraction] teeth: crown seeds={} grown voxels={} ({:.0}% of bone) enamel_thr={:.0} grad_barrier={:.0}", seed_count, fg, 100.0 * grab_ratio, enamel_thr, grad_barrier);
+            // Guard: if the "teeth" grabbed a large fraction of the bone, the PDL gap was
+            // not resolved at this resolution and the component is really bone+teeth fused.
+            // Reject it so the bone is kept intact instead of being shredded.
+            if fg > 500 && grab_ratio < 0.35 {
+                Some(tmask)
+            } else {
+                if grab_ratio >= 0.35 {
+                    println!("[Mesh Extraction] teeth REJECTED (grabbed {:.0}% of bone, PDL unresolved) — bone kept intact", 100.0 * grab_ratio);
+                }
+                None
+            }
+        }
+    };
+
+    // ── Split bone into mutually-exclusive layers: maxilla / mandible (Q2 + Q4 v2) ──
+    // Mandible = second-largest connected component; teeth are subtracted from both so
+    // the layers never overlap (no z-fighting, each is a clean separate surface).
     let (bone_primary, mandible_mask): (Vec<u8>, Option<Vec<u8>>) = {
         let comps = mesh_export::connected_components_3d(&bone_filtered, dx, dy, dz);
         let mut order: Vec<(usize, usize)> = comps.iter().enumerate().map(|(i, &c)| (i, c)).collect();
         order.sort_by(|a, b| b.1.cmp(&a.1));
-        if order.len() >= 2 && order[1].1 >= 5000 {
+        let is_tooth = |i: usize| matches!(&teeth_mask, Some(t) if t[i] != 0);
+        // Only treat the 2nd-largest component as the mandible if it is a substantial
+        // fraction of the largest (jaws are comparable in size). A small separate block
+        // — typically the cervical spine in a dental FOV — is excluded so it is not
+        // mis-coloured as mandible; in that case the bone is kept whole.
+        let split_ok = order.len() >= 2 && order[1].1 >= 5000 && order[1].1 * 100 >= order[0].1 * 30;
+        if order.len() >= 2 && !split_ok {
+            println!("[Mesh Extraction] jaw split skipped: 2nd component {} = {:.0}% of largest {} (likely spine, not mandible)",
+                order[1].1, 100.0 * order[1].1 as f64 / order[0].1.max(1) as f64, order[0].1);
+        }
+        if split_ok {
             let cmap = mesh_export::compute_component_map(&bone_filtered, dx, dy, dz, &[]);
             let mand_id = order[1].0 + 1; // component ids are 1-based (idx+1)
             let primary: Vec<u8> = bone_filtered.iter().enumerate()
-                .map(|(i, &v)| if v != 0 && cmap[i] != mand_id { 1u8 } else { 0u8 }).collect();
+                .map(|(i, &v)| if v != 0 && cmap[i] != mand_id && !is_tooth(i) { 1u8 } else { 0u8 }).collect();
             let mandible: Vec<u8> = bone_filtered.iter().enumerate()
-                .map(|(i, &v)| if v != 0 && cmap[i] == mand_id { 1u8 } else { 0u8 }).collect();
+                .map(|(i, &v)| if v != 0 && cmap[i] == mand_id && !is_tooth(i) { 1u8 } else { 0u8 }).collect();
             println!("[Mesh Extraction] jaw split: mandible component voxels={}", order[1].1);
             (primary, Some(mandible))
         } else {
-            (bone_filtered.clone(), None)
+            let primary: Vec<u8> = bone_filtered.iter().enumerate()
+                .map(|(i, &v)| if v != 0 && !is_tooth(i) { 1u8 } else { 0u8 }).collect();
+            (primary, None)
         }
     };
 
@@ -697,58 +727,30 @@ pub fn native_extract_auto_bone_mesh(
         }
     } else { None };
 
-    // ── Channel 4: Teeth/roots separated from bone via the PDL gap (Q4 v1) ──
-    // Teeth share alveolar-bone density, but the periodontal ligament is a thin
-    // low-density gap around the root. A 1-voxel erosion opens that gap so teeth
-    // become connected components distinct from bone; components that contain a
-    // high-density enamel seed are teeth, reconstructed by dilating back twice.
-    let teeth = {
-        let enamel_thr = (effective_metal_threshold * 0.80).max(effective_threshold + 350.0);
-        let eroded = erode_once_6(&bone_filtered, dx, dy, dz);
-        let cmap = mesh_export::compute_component_map(&eroded, dx, dy, dz, &[]);
-        let mut teeth_ids: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for i in 0..eroded.len() {
-            if eroded[i] != 0 {
-                let f = volume.data[i] as f64;
-                if f >= enamel_thr && f < effective_metal_threshold { teeth_ids.insert(cmap[i]); }
+    // ── Teeth mesh (Q4 v2: meshes the precomputed, bone-subtracted teeth mask) ──
+    let teeth = if let Some(tmask) = teeth_mask {
+        match mesh_export::extract_labelmap_mesh_ffi(
+            &tmask,
+            [dx as i32, dy as i32, dz as i32],
+            [volume.spacing.0, volume.spacing.1, volume.spacing.2],
+            volume.origin, volume.direction, 1,
+            smoothing_iterations.unwrap_or(20),
+        ) {
+            Ok(t) => {
+                let pc = (t.points.len() / 3) as u32;
+                let tc = (t.polys.len() / 3) as u32;
+                let bo = compute_bounds_f32(&t.points);
+                let bytes = unsafe { std::slice::from_raw_parts(t.points.as_ptr() as *const u8, t.points.len() * 4) };
+                println!("[Mesh Extraction] teeth mesh: {} pts, {} tris", pc, tc);
+                Some(NativeMeshPayload {
+                    points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
+                    polys: i32_polys_to_buffer(&t.polys),
+                    point_count: pc, triangle_count: tc, bounds: bo,
+                })
             }
+            Err(e) => { println!("[Mesh Extraction] teeth mesh failed: {}", e); None }
         }
-        if teeth_ids.is_empty() {
-            println!("[Mesh Extraction] teeth: no enamel-seeded components (enamel_thr={:.0})", enamel_thr);
-            None
-        } else {
-            let teeth_eroded: Vec<u8> = (0..eroded.len())
-                .map(|i| if eroded[i] != 0 && teeth_ids.contains(&cmap[i]) { 1u8 } else { 0u8 })
-                .collect();
-            let recon1 = dilate_once_6_within(&teeth_eroded, &bone_filtered, dx, dy, dz);
-            let teeth_mask = dilate_once_6_within(&recon1, &bone_filtered, dx, dy, dz);
-            let teeth_fg = teeth_mask.iter().filter(|&&v| v == 1).count();
-            println!("[Mesh Extraction] teeth: seeded components={} voxels={} enamel_thr={:.0}", teeth_ids.len(), teeth_fg, enamel_thr);
-            if teeth_fg > 500 {
-                match mesh_export::extract_labelmap_mesh_ffi(
-                    &teeth_mask,
-                    [dx as i32, dy as i32, dz as i32],
-                    [volume.spacing.0, volume.spacing.1, volume.spacing.2],
-                    volume.origin, volume.direction, 1,
-                    smoothing_iterations.unwrap_or(20),
-                ) {
-                    Ok(t) => {
-                        let pc = (t.points.len() / 3) as u32;
-                        let tc = (t.polys.len() / 3) as u32;
-                        let bo = compute_bounds_f32(&t.points);
-                        let bytes = unsafe { std::slice::from_raw_parts(t.points.as_ptr() as *const u8, t.points.len() * 4) };
-                        println!("[Mesh Extraction] teeth mesh: {} pts, {} tris", pc, tc);
-                        Some(NativeMeshPayload {
-                            points: napi::bindgen_prelude::Buffer::from(bytes.to_vec()),
-                            polys: i32_polys_to_buffer(&t.polys),
-                            point_count: pc, triangle_count: tc, bounds: bo,
-                        })
-                    }
-                    Err(e) => { println!("[Mesh Extraction] teeth mesh failed: {}", e); None }
-                }
-            } else { None }
-        }
-    };
+    } else { None };
 
     let metrics_json = serde_json::to_string(&bone_result.metrics)
         .unwrap_or_else(|_| "{}".to_string());
