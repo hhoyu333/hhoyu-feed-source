@@ -41,7 +41,14 @@ export interface RoiLocalMeshLayer {
   visible: boolean
   opacity: number
   color?: [number, number, number]
+  /** @deprecated Do not store vtkPolyData in ClinicalState. Use the viewer-local
+   * cache (roiLocalMeshPolyDataCache) via polyDataRefId. */
   polyData?: unknown
+  /** Viewer-local cache key for the layer's vtkPolyData (NOT the polyData itself). */
+  polyDataRefId?: string
+  pointCount?: number
+  cellCount?: number
+  triangleCount?: number
   metadata?: Record<string, unknown>
 }
 

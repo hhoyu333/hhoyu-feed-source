@@ -11,6 +11,7 @@ import vtkWindowedSincPolyDataFilter from '@kitware/vtk.js/Filters/General/Windo
 
 import type { RoiSubVolume } from './roiSubVolume'
 import type { RoiLocalMeshRequest, RoiLocalMeshResult, RoiLocalMeshLayer } from './roi-local-mesh'
+import { putRoiLocalMeshPolyData } from './roiLocalMeshPolyDataCache'
 
 const ROI_LOCAL_MESH_SCALARS = 'ROI_LOCAL_MESH_SCALARS'
 
@@ -123,24 +124,38 @@ export function generateRoiLocalMesh(input: GenerateRoiLocalMeshInput): RoiLocal
   const toothPoly = smoothPolyData(toothMc.polyData, smoothingIterations, warnings)
   const toothPolys = toothPoly?.getPolys?.()?.getNumberOfCells?.() ?? toothMc.polys
 
+  // P0-1: store vtkPolyData in the viewer-local cache (NOT in the result/ClinicalState).
+  const ghostPoints = ghostPoly?.getPoints?.()?.getNumberOfPoints?.() ?? ghostMc.points
+  const toothPoints = toothPoly?.getPoints?.()?.getNumberOfPoints?.() ?? toothMc.points
+  const ghostId = `roi-local-${request.requestId}-ghost-bone`
+  const toothId = `roi-local-${request.requestId}-tooth-root`
+  const ghostRefId = putRoiLocalMeshPolyData({ requestId: request.requestId, layerId: ghostId, kind: 'ghost-bone', polyData: ghostPoly, pointCount: ghostPoints, cellCount: ghostPolys })
+  const toothRefId = putRoiLocalMeshPolyData({ requestId: request.requestId, layerId: toothId, kind: 'local-tooth-root', polyData: toothPoly, pointCount: toothPoints, cellCount: toothPolys })
+
   const layers: RoiLocalMeshLayer[] = [
     {
-      id: `roi-local-${request.requestId}-ghost-bone`,
+      id: ghostId,
       kind: 'ghost-bone',
       visible: true,
       opacity: 0.12,
       color: [0.85, 0.85, 0.82],
-      polyData: ghostPoly,
-      metadata: { threshold: boneThreshold, points: ghostMc.points, polys: ghostPolys },
+      polyDataRefId: ghostRefId,
+      pointCount: ghostPoints,
+      cellCount: ghostPolys,
+      triangleCount: ghostPolys,
+      metadata: { threshold: boneThreshold },
     },
     {
-      id: `roi-local-${request.requestId}-tooth-root`,
+      id: toothId,
       kind: 'local-tooth-root',
       visible: true,
       opacity: 1.0,
       color: [1.0, 0.96, 0.82],
-      polyData: toothPoly,
-      metadata: { threshold: toothThreshold, points: toothMc.points, polys: toothPolys },
+      polyDataRefId: toothRefId,
+      pointCount: toothPoints,
+      cellCount: toothPolys,
+      triangleCount: toothPolys,
+      metadata: { threshold: toothThreshold },
     },
   ]
 

@@ -6,18 +6,25 @@ import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper'
 import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor'
 
 import type { RoiLocalMeshLayer } from './roi-local-mesh'
+import { getRoiLocalMeshPolyData } from './roiLocalMeshPolyDataCache'
 
 export interface RoiLocalMeshActorBundle {
   id: string
   kind: string
   actor: unknown
   mapper: unknown
+  polyDataRefId?: string
 }
 
 export function createRoiLocalMeshActor(layer: RoiLocalMeshLayer): RoiLocalMeshActorBundle | null {
-  if (!layer.polyData) return null
+  // polyData lives in the viewer-local cache (P0-1); resolve via refId.
+  const polyData = layer.polyDataRefId ? getRoiLocalMeshPolyData(layer.polyDataRefId) : (layer.polyData ?? null)
+  if (!polyData) {
+    console.warn('[ROI Local Mesh] missing polyData for layer', { id: layer.id, kind: layer.kind, polyDataRefId: layer.polyDataRefId })
+    return null
+  }
   const mapper = vtkMapper.newInstance()
-  mapper.setInputData(layer.polyData as any)
+  mapper.setInputData(polyData as any)
   const actor = vtkActor.newInstance()
   actor.setMapper(mapper)
 
@@ -44,5 +51,5 @@ export function createRoiLocalMeshActor(layer: RoiLocalMeshLayer): RoiLocalMeshA
     property.setOpacity(layer.opacity ?? 1.0)
   }
 
-  return { id: layer.id, kind: layer.kind, actor, mapper }
+  return { id: layer.id, kind: layer.kind, actor, mapper, polyDataRefId: layer.polyDataRefId }
 }
