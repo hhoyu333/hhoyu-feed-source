@@ -14,17 +14,20 @@ async function probeVideo(filePath) {
     const { stdout } = await execFileAsync('ffprobe', [
       '-v', 'error',
       '-select_streams', 'v:0',
-      '-show_entries', 'stream=codec_name,width',
-      '-of', 'csv=p=0',
+      '-show_entries', 'stream=codec_name,width,pix_fmt,bits_per_raw_sample,profile',
+      '-of', 'json',
       filePath,
     ], { timeout: 10000 })
-    const parts = stdout.trim().split(',')
+    const stream = JSON.parse(stdout || '{}')?.streams?.[0] || {}
     return {
-      codec: (parts[0] || '').trim().toLowerCase(),
-      width: parseInt(parts[1], 10) || 0,
+      codec: String(stream.codec_name || '').trim().toLowerCase(),
+      width: parseInt(stream.width, 10) || 0,
+      pixFmt: String(stream.pix_fmt || '').trim().toLowerCase(),
+      bitsPerRawSample: parseInt(stream.bits_per_raw_sample, 10) || 8,
+      profile: String(stream.profile || '').trim().toLowerCase(),
     }
   } catch {
-    return { codec: '', width: 0 }
+    return { codec: '', width: 0, pixFmt: '', bitsPerRawSample: 0, profile: '' }
   }
 }
 
@@ -49,6 +52,9 @@ function buildEncodeArgs(inputPath, outputPath, encoder) {
       '-preset', 'p4',
       '-cq', '28',
       '-b:v', '0',
+      '-pix_fmt', 'yuv420p',
+      '-profile:v', 'high',
+      '-tag:v', 'avc1',
       '-c:a', 'aac',
       '-b:a', '96k',
       '-movflags', '+faststart',
@@ -61,6 +67,9 @@ function buildEncodeArgs(inputPath, outputPath, encoder) {
     '-c:v', 'libx264',
     '-crf', '28',
     '-preset', 'fast',
+    '-pix_fmt', 'yuv420p',
+    '-profile:v', 'high',
+    '-tag:v', 'avc1',
     '-c:a', 'aac',
     '-b:a', '96k',
     '-movflags', '+faststart',
@@ -69,11 +78,15 @@ function buildEncodeArgs(inputPath, outputPath, encoder) {
 }
 
 async function optimizeUploadedVideo(filePath) {
-  const { codec, width } = await probeVideo(filePath)
+  const { codec, width, pixFmt, bitsPerRawSample, profile } = await probeVideo(filePath)
   const originalSize = fs.statSync(filePath).size
   const maxFastPathSize = 50 * 1024 * 1024
+  const browserSafeH264 = codec === 'h264'
+    && pixFmt === 'yuv420p'
+    && (!bitsPerRawSample || bitsPerRawSample <= 8)
+    && !/10|422|444/.test(profile)
 
-  if (codec === 'h264' && width > 0 && width <= 1280 && originalSize <= maxFastPathSize) {
+  if (browserSafeH264 && width > 0 && width <= 1280 && originalSize <= maxFastPathSize) {
     const fastPath = filePath + '.fast.mp4'
     try {
       await runFfmpeg(['-y', '-i', filePath, '-c', 'copy', '-movflags', '+faststart', fastPath], { timeout: 30000 })
@@ -85,7 +98,7 @@ async function optimizeUploadedVideo(filePath) {
       console.error('[Video] Faststart copy failed:', err.message)
       try { fs.unlinkSync(fastPath) } catch {}
     }
-    return { optimized: true, encoder: 'copy', codec, width }
+    return { optimized: true, encoder: 'copy', codec, width, pixFmt, profile }
   }
 
   const compressedPath = filePath + '.cmp.mp4'
@@ -96,7 +109,7 @@ async function optimizeUploadedVideo(filePath) {
 
   for (const encoder of encoders) {
     try {
-      console.log(`[Video] Re-encoding with ${encoder}: codec=${codec || 'unknown'} width=${width} size=${(originalSize / 1024 / 1024).toFixed(1)}MB`)
+      console.log(`[Video] Re-encoding with ${encoder}: codec=${codec || 'unknown'} pix_fmt=${pixFmt || 'unknown'} profile=${profile || 'unknown'} width=${width} size=${(originalSize / 1024 / 1024).toFixed(1)}MB`)
       await runFfmpeg(buildEncodeArgs(filePath, compressedPath, encoder))
       const compressedSize = fs.statSync(compressedPath).size
       if (compressedSize > 0 && compressedSize < originalSize) {
@@ -106,14 +119,14 @@ async function optimizeUploadedVideo(filePath) {
       } else {
         try { fs.unlinkSync(compressedPath) } catch {}
       }
-      return { optimized: true, encoder, codec, width }
+      return { optimized: true, encoder, codec, width, pixFmt: 'yuv420p', profile: 'high' }
     } catch (err) {
       console.error(`[Video] Re-encode failed with ${encoder}:`, err.message)
       try { fs.unlinkSync(compressedPath) } catch {}
     }
   }
 
-  return { optimized: false, encoder: null, codec, width }
+  return { optimized: false, encoder: null, codec, width, pixFmt, profile }
 }
 
 async function createVideoThumbnail(filePath) {

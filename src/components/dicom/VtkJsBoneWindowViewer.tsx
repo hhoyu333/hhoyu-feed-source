@@ -70,11 +70,14 @@ import { createRoiLocalMeshRequest } from '../../imaging/mesh/roi-local-mesh'
 import { extractRoiSubVolume } from '../../imaging/mesh/roiSubVolume'
 import { generateRoiLocalMesh } from '../../imaging/mesh/generateRoiLocalMesh'
 import { createRoiLocalMeshActor } from '../../imaging/mesh/roiLocalMeshActors'
+import { getRoiLocalMeshPolyData } from '../../imaging/mesh/roiLocalMeshPolyDataCache'
+import { normalizeNativeMeshResult, polyDataToNativeMeshLayer } from '../../imaging/mesh/meshAssetSerialization'
 import { resolveVendorMeshPreset } from '../../services/dicom/vendorMeshPresets'
 
 // ── Mesh pipeline imports ──
 import { createMeshHook, type MeshHookApi } from '../../imaging/mesh/MeshExtractionHook'
 import { saveMeshToDisk, loadMeshFromDisk } from '../../services/dicom/meshDiskCache'
+import { saveLocalMeshAsset, loadLatestLocalMeshAssetPayload } from '../../services/dicom/localMeshAssets'
 import { createMeshActorFromNative, type MeshActorResult } from '../../imaging/mesh/vtk/VtkJsMeshActorFactory'
 import { createMeshLifecycle, type MeshLifecycleHandle } from '../../imaging/mesh/MeshLifecycleManager'
 
@@ -1441,6 +1444,8 @@ function VtkJsBoneWindowViewerInner({
   const [meshStatusText, setMeshStatusText] = useState('')
   const [meshLayers, setMeshLayers] = useState<Record<MeshLayerKind, MeshLayerState>>(createLayerRefs)
   const meshMetricsRef = useRef<any>(null)
+  const currentMeshNativeResultRef = useRef<any>(null)
+  const currentRoiLocalMeshLayersRef = useRef<any[]>([])
 
   const triggerMeshExtraction = useCallback(async () => {
     const state = vtkRef.current
@@ -1541,6 +1546,7 @@ function VtkJsBoneWindowViewerInner({
         meshExtractionCache.set(seriesId, nativeResult)
         void saveMeshToDisk(seriesId, nativeResult)
       }
+      currentMeshNativeResultRef.current = normalizeNativeMeshResult(nativeResult)
       const bonePoints = isLayered
         ? new Float32Array(nativeResult.bone.pointsBuffer)
         : nativeResult.points as ArrayBuffer
@@ -1799,6 +1805,8 @@ function VtkJsBoneWindowViewerInner({
     airwayActorRef.current = null
     mandibleActorRef.current = null
     teethActorRef.current = null
+    currentMeshNativeResultRef.current = null
+    currentRoiLocalMeshLayersRef.current = []
     setMeshStatus('idle')
     // 恢复体数据可见
     const state = vtkRef.current
@@ -2367,10 +2375,10 @@ function VtkJsBoneWindowViewerInner({
     updateStyle('standardBone')
   }, [toolbarMode, ready])
 
-  // Auto-trigger mesh extraction in 3D骨面 mode
+  // 3D骨面模式不再直接触发重新生成；用“打开 Mesh”读取本地素材库。
   useEffect(() => {
     if (toolbarMode !== 'mesh' || !ready || meshStatus !== 'idle') return
-    triggerMeshExtraction()
+    setMeshStatusText('可点击“打开 Mesh”读取本地素材库中的 3D骨面')
   }, [toolbarMode, ready])
 
   // ── ROI Local Mesh · Phase 4: consume running request → extract ROI sub-volume ──
@@ -2456,6 +2464,7 @@ function VtkJsBoneWindowViewerInner({
       try { renderer?.removeActor(item.actor) } catch { /* fail-soft */ }
     }
     roiLocalMeshActorsRef.current = []
+    currentRoiLocalMeshLayersRef.current = []
     lastDisplayedRoiLocalMeshRequestRef.current = null
   }, [])
 
@@ -2500,6 +2509,14 @@ function VtkJsBoneWindowViewerInner({
       renderer.addActor(bundle.actor as any)
       roiLocalMeshActorsRef.current.push({ id: bundle.id, actor: bundle.actor })
     }
+    currentRoiLocalMeshLayersRef.current = result.layers
+      .filter((layer: any) => layer.kind === 'ghost-bone' || layer.kind === 'local-tooth-root')
+      .map((layer: any) => {
+        const polyData = layer.polyDataRefId ? getRoiLocalMeshPolyData(layer.polyDataRefId) : layer.polyData
+        const nativeLayer = polyDataToNativeMeshLayer(polyData)
+        return nativeLayer ? { ...nativeLayer, kind: layer.kind, color: layer.color, opacity: layer.opacity } : null
+      })
+      .filter(Boolean)
     lastDisplayedRoiLocalMeshRequestRef.current = result.requestId
     console.info('[ROI Local Mesh] actors displayed', {
       requestId: result.requestId,
@@ -2530,6 +2547,160 @@ function VtkJsBoneWindowViewerInner({
 
   // Clean up ROI local actors on unmount
   useEffect(() => () => clearRoiLocalMeshActors(), [clearRoiLocalMeshActors])
+
+  const collectCurrentNativeMesh = useCallback(() => {
+    const fromNative = normalizeNativeMeshResult(currentMeshNativeResultRef.current)
+    if (fromNative?.bone?.pointsBuffer) return fromNative
+    const fromActors: any = { metrics: meshMetricsRef.current ?? {} }
+    const actorLayers: Array<[string, any]> = [
+      ['bone', meshActorRef.current?.polyData],
+      ['metal', metalActorRef.current?.polyData],
+      ['airway', airwayActorRef.current?.polyData],
+      ['mandible', mandibleActorRef.current?.polyData],
+      ['teeth', teethActorRef.current?.polyData],
+    ]
+    for (const [name, polyData] of actorLayers) {
+      const layer = polyDataToNativeMeshLayer(polyData)
+      if (layer) fromActors[name] = layer
+    }
+    return fromActors.bone ? fromActors : null
+  }, [])
+
+  const saveCurrentMeshToLibrary = useCallback(async () => {
+    const fsApi = (window as any).electronAPI?.fs
+    if (!fsApi) {
+      onStatusChange?.('本地素材库不可用，请在桌面端使用。')
+      return
+    }
+    const nativeResult = collectCurrentNativeMesh()
+    if (!nativeResult?.bone) {
+      onStatusChange?.('当前没有可保存的 3D骨面 Mesh。')
+      return
+    }
+    setMeshStatusText('正在保存 Mesh 到本地素材库…')
+    try {
+      const seriesId = series?.id || vtkRef.current?.imagingVolume?.seriesInstanceUid || vtkRef.current?.imagingVolume?.id || 'unknown'
+      const asset = await saveLocalMeshAsset(fsApi, {
+        seriesId,
+        nativeResult,
+        roiLocalLayers: currentRoiLocalMeshLayersRef.current,
+        title: `${series?.label || 'CBCT'} 3D骨面 Mesh`,
+        caseLabel: series?.label || '',
+      })
+      setMeshStatus('ready')
+      setMeshStatusText(`已保存到素材库：${asset.title}`)
+      onStatusChange?.('3D骨面 Mesh 已保存到本地素材库。')
+    } catch (err) {
+      console.error('[Mesh Asset] save failed:', err)
+      setMeshStatus('error')
+      setMeshStatusText(`保存失败: ${err instanceof Error ? err.message : '未知错误'}`)
+    }
+  }, [collectCurrentNativeMesh, onStatusChange, series?.id, series?.label])
+
+  const mountNativeMeshResult = useCallback((nativeResult: any, roiLocalLayers: any[] = [], statusLabel = '已打开 Mesh') => {
+    const state = vtkRef.current
+    if (!state?.renderer || !nativeResult?.bone?.pointsBuffer) throw new Error('Mesh 数据不完整')
+    const lm = meshLifecycleRef.current
+    ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lm.removeMesh(id, state.renderer))
+    clearRoiLocalMeshActors()
+
+    const boneResult = createMeshActorFromNative(nativeResult.bone.pointsBuffer, new Int32Array(nativeResult.bone.polysBuffer), { preset: 'clinical', opacity: 0.9 })
+    const boundsCheck = validateMeshBoundsInVolume(boneResult.actor.getBounds(), state.imagingVolume.geometry, 0.5)
+    if (!boundsCheck.pass) throw new Error(`保存的 Mesh 坐标超出体数据边界：${Math.max(...boundsCheck.deltas).toFixed(2)}mm`)
+    lm.addMesh('bone-surface', boneResult, state.renderer)
+    meshActorRef.current = boneResult
+    boneResult.actor.setVisibility(true)
+
+    if (nativeResult.metal?.triangleCount > 0) {
+      const r = createMeshActorFromNative(nativeResult.metal.pointsBuffer, new Int32Array(nativeResult.metal.polysBuffer), { preset: 'clinical', opacity: 1.0 })
+      lm.addMesh('metal-implant', r, state.renderer)
+      r.actor.getProperty().setColor(0.62, 0.69, 0.78)
+      r.actor.getProperty().setOpacity(1.0)
+      r.actor.setVisibility(metalVisible)
+      metalActorRef.current = r
+    } else metalActorRef.current = null
+
+    if (nativeResult.airway?.triangleCount > 0) {
+      const r = createMeshActorFromNative(nativeResult.airway.pointsBuffer, new Int32Array(nativeResult.airway.polysBuffer), { preset: 'clinical', opacity: 0.35 })
+      lm.addMesh('airway', r, state.renderer)
+      r.actor.getProperty().setColor(0.20, 0.80, 0.95)
+      r.actor.getProperty().setOpacity(0.35)
+      r.actor.setVisibility(airwayVisible)
+      airwayActorRef.current = r
+    } else airwayActorRef.current = null
+
+    if (nativeResult.mandible?.triangleCount > 0) {
+      const r = createMeshActorFromNative(nativeResult.mandible.pointsBuffer, new Int32Array(nativeResult.mandible.polysBuffer), { preset: 'clinical', opacity: 0.92 })
+      lm.addMesh('mandible', r, state.renderer)
+      r.actor.getProperty().setColor(0.72, 0.80, 0.87)
+      r.actor.setVisibility(mandibleVisible)
+      mandibleActorRef.current = r
+    } else mandibleActorRef.current = null
+
+    if (nativeResult.teeth?.triangleCount > 0) {
+      const r = createMeshActorFromNative(nativeResult.teeth.pointsBuffer, new Int32Array(nativeResult.teeth.polysBuffer), { preset: 'clinical', opacity: 1.0 })
+      lm.addMesh('teeth', r, state.renderer)
+      r.actor.getProperty().setColor(0.96, 0.94, 0.90)
+      r.actor.setVisibility(teethVisible)
+      teethActorRef.current = r
+    } else teethActorRef.current = null
+
+    currentMeshNativeResultRef.current = nativeResult
+    currentRoiLocalMeshLayersRef.current = []
+    if (roiLocalLayers.length) {
+      for (const layer of roiLocalLayers) {
+        const r = createMeshActorFromNative(layer.pointsBuffer, new Int32Array(layer.polysBuffer), {
+          preset: 'clinical',
+          opacity: layer.opacity ?? (layer.kind === 'ghost-bone' ? 0.12 : 1.0),
+          color: layer.color,
+        })
+        if (layer.kind === 'ghost-bone') {
+          r.actor.getProperty().setOpacity(Math.min(0.18, Math.max(0.08, layer.opacity ?? 0.12)))
+          r.actor.setForceTranslucent?.(true)
+        } else if (layer.kind === 'local-tooth-root') {
+          r.actor.getProperty().setOpacity(1.0)
+          r.actor.getProperty().setSpecular?.(0.35)
+          r.actor.getProperty().setSpecularPower?.(28)
+        }
+        state.renderer.addActor(r.actor)
+        roiLocalMeshActorsRef.current.push({ id: layer.id || layer.kind, actor: r.actor })
+        currentRoiLocalMeshLayersRef.current.push(layer)
+      }
+      ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lm.hideMesh(id))
+    }
+
+    meshMetricsRef.current = nativeResult.metrics ?? null
+    setMeshProgress(100)
+    setMeshStatus('ready')
+    setMeshStatusText(statusLabel)
+    state.volumeActor?.setVisibility(false)
+    state.ghostActor?.setVisibility(false)
+    state.renderWindow?.render?.()
+    scheduleRender('mesh-asset-open')
+  }, [airwayVisible, clearRoiLocalMeshActors, mandibleVisible, metalVisible, scheduleRender, teethVisible])
+
+  const openLatestMeshFromLibrary = useCallback(async () => {
+    const fsApi = (window as any).electronAPI?.fs
+    if (!fsApi) {
+      onStatusChange?.('本地素材库不可用，请在桌面端使用。')
+      return
+    }
+    const seriesId = series?.id || vtkRef.current?.imagingVolume?.seriesInstanceUid || vtkRef.current?.imagingVolume?.id || ''
+    setMeshStatus('generating')
+    setMeshProgress(15)
+    setMeshStatusText('正在从本地素材库读取 Mesh…')
+    try {
+      const payload = await loadLatestLocalMeshAssetPayload(fsApi, seriesId)
+      if (!payload?.nativeResult?.bone) throw new Error('本地素材库里还没有可打开的 Mesh')
+      setMeshProgress(75)
+      mountNativeMeshResult(payload.nativeResult, payload.roiLocalLayers || [], `已打开 Mesh：${payload.asset?.title || '本地素材'}`)
+      onStatusChange?.('已从本地素材库打开 3D骨面 Mesh。')
+    } catch (err) {
+      console.error('[Mesh Asset] open failed:', err)
+      setMeshStatus('error')
+      setMeshStatusText(`打开失败: ${err instanceof Error ? err.message : '未知错误'}`)
+    }
+  }, [mountNativeMeshResult, onStatusChange, series?.id])
 
   const updateQuality = (nextQuality: RenderQuality) => {
     const state = vtkRef.current
@@ -3970,6 +4141,16 @@ function VtkJsBoneWindowViewerInner({
         {toolbarMode ? (
           <>
             {/* View mode toggle for compact toolbars (volume/mesh) */}
+            {toolbarMode === 'mesh' && (
+              <button
+                type="button"
+                disabled={!ready || meshStatus === 'generating'}
+                onClick={openLatestMeshFromLibrary}
+                className="h-8 rounded-[10px] border border-teal-500/70 bg-teal-600/90 px-4 text-[13px] font-medium text-white transition-colors hover:bg-teal-500 disabled:opacity-40"
+              >
+                打开 Mesh
+              </button>
+            )}
             <button
               type="button"
               disabled={!ready}
@@ -3982,39 +4163,18 @@ function VtkJsBoneWindowViewerInner({
             >
               {toolbarMode === 'mesh' ? '骨面观察' : '医学检查'}
             </button>
-            <button
-              type="button"
-              disabled={!ready}
-              onClick={() => toolbarMode === 'mesh' ? setViewMode('communication') : applyViewMode('communication')}
-              className={`h-8 rounded-[10px] px-4 text-[13px] font-medium transition-colors disabled:opacity-40 ${
-                viewMode === 'communication'
-                  ? 'bg-[#14B8A6] text-white border border-[#14B8A6]'
-                  : 'border border-gray-700 bg-gray-900/85 text-gray-300 hover:bg-gray-800/85'
-              }`}
-            >
-              {toolbarMode === 'mesh' ? '医患展示' : '医患沟通'}
-            </button>
-            {toolbarMode === 'mesh' && (
+            {toolbarMode !== 'mesh' && (
               <button
                 type="button"
                 disabled={!ready}
-                onClick={async () => {
-                  console.info('[STL Export] exporting bone layer only')
-                  console.info('[STL Export] to include metal, use exportSTL({ layers: [\'bone\', \'metal\'] })')
-                  const api = (window as any).electronAPI?.imaging
-                  if (!api?.exportThresholdStl) return
-                  const handleId = series?.nativeRenderHandleId || series?.nativeHandleId || ''
-                  if (!handleId) return
-                  api.exportThresholdStl(handleId, {
-                    threshold: 220,
-                    smoothingIterations: 18,
-                    decimationReduction: 0.3,
-                    fileName: `${(series?.label || 'bone-surface').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]/g, '_')}.stl`,
-                  })
-                }}
-                className="h-8 rounded-[10px] border border-gray-700 bg-gray-900/85 px-4 text-[13px] text-gray-100 transition-colors hover:bg-gray-800/85 disabled:opacity-40"
+                onClick={() => applyViewMode('communication')}
+                className={`h-8 rounded-[10px] px-4 text-[13px] font-medium transition-colors disabled:opacity-40 ${
+                  viewMode === 'communication'
+                    ? 'bg-[#14B8A6] text-white border border-[#14B8A6]'
+                    : 'border border-gray-700 bg-gray-900/85 text-gray-300 hover:bg-gray-800/85'
+                }`}
               >
-                导出STL
+                医患沟通
               </button>
             )}
           </>
@@ -4616,6 +4776,8 @@ function VtkJsBoneWindowViewerInner({
             <div className="flex flex-col items-end gap-1">
               <span className="text-[11px] text-emerald-400">{meshStatusText || '3D骨面已生成'}</span>
               <div className="flex gap-1">
+                <button type="button" onClick={saveCurrentMeshToLibrary}
+                  className="rounded bg-teal-600/85 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-teal-500">保存 Mesh</button>
                 <button type="button" onClick={toggleMeshVisibility}
                   className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">显示/隐藏</button>
                 <button type="button" onClick={removeCurrentMesh}

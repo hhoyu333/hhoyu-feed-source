@@ -190,7 +190,7 @@ function PostDetailModal({ tweet, onClose, onLike, onBookmark, onRetweet, apiCal
 
   const openLightbox = (src) => setLightboxImg(src)
   const openVideoFullscreen = () => {
-    if (localTweet.video) setFullscreenVideo(localTweet.video)
+    if (localTweet.video) setFullscreenVideo({ src: localTweet.video, poster: localTweet.videoPoster || '' })
   }
 
   return (
@@ -458,8 +458,14 @@ function PostDetailModal({ tweet, onClose, onLike, onBookmark, onRetweet, apiCal
           onClick={() => setFullscreenVideo(null)}>
           <button onClick={() => setFullscreenVideo(null)}
             className="absolute top-4 right-4 w-10 h-10 flex items-center justify-center rounded-full bg-white/20 hover:bg-white/40 text-white text-xl z-10">✕</button>
-          <video src={fullscreenVideo} controls autoPlay
-            className="max-w-full max-h-full"
+          <video
+            src={fullscreenVideo.src}
+            poster={fullscreenVideo.poster}
+            controls
+            autoPlay
+            playsInline
+            preload="metadata"
+            className="max-w-full max-h-full bg-black"
             onClick={(e) => e.stopPropagation()} />
         </div>
       )}

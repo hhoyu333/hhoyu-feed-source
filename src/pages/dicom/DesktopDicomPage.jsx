@@ -5,7 +5,6 @@ import { useNavigate } from 'react-router-dom'
 import DicomUploader from '../../components/dicom/DicomUploader.jsx'
 import DicomMetadataPanel from '../../components/dicom/DicomMetadataPanel.jsx'
 import Dicom3DPreview from '../../components/dicom/Dicom3DPreview.jsx'
-import CpuNativeViewer from '../../components/dicom/CpuNativeViewer.jsx'
 import { addLocalCommunicationAsset } from '../../services/dicom/localStlAssets.js'
 import CornerstoneViewportLayout from '../../components/dicom/CornerstoneViewportLayout.tsx'
 import { evictNativeImagingVolumeCache } from '../../components/dicom/VtkJsBoneWindowViewer.tsx'
@@ -165,7 +164,6 @@ export default function DesktopDicomPage() {
   const [annotations, setAnnotations] = useState([])
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelTab, setPanelTab] = useState('study')
-  const [showNativeVtk, setShowNativeVtk] = useState(false)
   const captureViewportRef = useRef(null)
   const communicationScreenshotImageRef = useRef(null)
   const communicationScreenshotDragRef = useRef(null)
@@ -203,7 +201,6 @@ export default function DesktopDicomPage() {
     return () => window.removeEventListener('keydown', handler)
   }, [])
   // ── Local load (Electron, Rust native) ──
-  const [localHandleId, setLocalHandleId] = useState('')
   const [communicationScreenshot, setCommunicationScreenshot] = useState(null)
   const [communicationScreenshotSelection, setCommunicationScreenshotSelection] = useState(null)
   const isElectron = true
@@ -470,7 +467,6 @@ export default function DesktopDicomPage() {
     blobUrlsRef.current.forEach(url => { try { URL.revokeObjectURL(url) } catch {} })
     blobUrlsRef.current = []
     setResult(null)
-    setLocalHandleId('')
     const loadHandleIds = []
     try {
       console.log('[handleLoad] folderPath:', folderPath)
@@ -522,7 +518,6 @@ export default function DesktopDicomPage() {
         ? [await loadSeriesDescriptor(descriptors[0]), ...descriptors.slice(1)]
         : []
       loadHandleIds.push(...nativeSeriesHandles(allSeries[0]))
-      setLocalHandleId(allSeries[0]?.nativeHandleId || '')
 
       if (allSeries.length === 0) throw new Error('未能加载任何序列')
 
@@ -571,7 +566,6 @@ export default function DesktopDicomPage() {
       })
       setSelectedSeriesIndex(index)
       setSliceIndex(0)
-      setLocalHandleId(loadedSeries.nativeHandleId || '')
       setStatus(`✅ 已打开: ${loadedSeries.label} (${loadedSeries.sliceCount} 层)`)
 
       const previousBlobUrls = previousSeries?._blobUrls || []
@@ -872,12 +866,6 @@ export default function DesktopDicomPage() {
               <span className="sm:hidden">下载客户端</span>
             </a>
           )}
-          {localHandleId && (<>
-            <button type="button" disabled={!selectedSeries?.nativeRenderHandleId} onClick={() => setShowNativeVtk(true)}
-              className="h-9 px-3 rounded-full bg-cyan-700 hover:bg-cyan-600 text-xs font-medium text-white disabled:opacity-40">
-              导出 STL
-            </button>
-          </>)}
           <button type="button" onClick={() => openPanel('study')} className="h-9 px-3 rounded-full border border-gray-200 dark:border-gray-800 text-xs font-medium text-gray-600 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-900">
             影像信息
           </button>
@@ -1104,21 +1092,6 @@ export default function DesktopDicomPage() {
             </div>
           </div>
         </div>
-      )}
-      {showNativeVtk && selectedSeries?.nativeRenderHandleId && (
-        <CpuNativeViewer
-          handleId={selectedSeries.nativeRenderHandleId}
-          volumeMeta={{
-            dim_x: selectedSeries.metadata?.cols,
-            dim_y: selectedSeries.metadata?.rows,
-            dim_z: selectedSeries.sliceCount,
-            spacing_x: selectedSeries.metadata?.pixelSpacing?.[0],
-            spacing_y: selectedSeries.metadata?.pixelSpacing?.[1],
-            spacing_z: selectedSeries.metadata?.sliceThickness,
-          }}
-          seriesLabel={selectedSeries.label || selectedSeries.id}
-          onClose={() => setShowNativeVtk(false)}
-        />
       )}
     </div>
   )

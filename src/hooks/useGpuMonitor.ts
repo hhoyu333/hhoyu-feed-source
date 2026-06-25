@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 
 // ═══════════════════════════════════════════════════
 // HHOYU Desktop — GPU Memory Monitor Hook
@@ -24,8 +24,9 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 // already accounts for cross-process sharing.
 
 export type GpuPressureLevel = 'normal' | 'moderate' | 'high' | 'critical'
+export type GpuForcedQuality = 'fast' | 'standard' | 'high' | null
 
-export interface GpuMonitorState {
+interface GpuMonitorSnapshot {
   /** Whether the native GPU query succeeded. False = do NOT degrade. */
   available: boolean
 
@@ -46,7 +47,12 @@ export interface GpuMonitorState {
    * render-quality tier that should be forced. When pressure subsides it
    * becomes null (no override active).
    */
-  gpuForcedQuality: 'fast' | 'standard' | null
+  gpuForcedQuality: GpuForcedQuality
+}
+
+export interface GpuMonitorState extends GpuMonitorSnapshot {
+  /** Update the user-selected render quality used by pressure heuristics. */
+  setUserQuality: (q: string) => void
 }
 
 /** Polling interval for GPU queries (ms). */
@@ -55,7 +61,7 @@ const POLL_MS = 2000
 /** Map from user's chosen quality to the forced-down quality at each
  *  pressure level. pressure→quality map: higher pressure = lower quality.
  *  'high' + 'screenshot' → 'standard'; 'standard' → 'fast'. */
-function forcedQuality(userQuality: string, pressure: GpuPressureLevel): 'fast' | 'standard' | null {
+function forcedQuality(userQuality: string, pressure: GpuPressureLevel): GpuForcedQuality {
   if (pressure === 'normal' || pressure === 'moderate') {
     // Mild pressure does not warrant a downgrade — we trust the user's choice.
     if (pressure === 'moderate' && userQuality === 'screenshot') {
@@ -90,7 +96,7 @@ function pressureLevel(ratio: number): GpuPressureLevel {
 }
 
 export function useGpuMonitor(): GpuMonitorState {
-  const [state, setState] = useState<GpuMonitorState>({
+  const [state, setState] = useState<GpuMonitorSnapshot>({
     available: false,
     pressure: 'normal',
     usedMB: 0,
@@ -153,15 +159,5 @@ export function useGpuMonitor(): GpuMonitorState {
     poll()
   }, [poll])
 
-  // Attach setUserQuality so the viewer can call it without importing extra
-  // plumbing. The state object is stable (useState reference) but we attach
-  // the function via a non-enumerable property so React doesn't diff it.
-  const augmented = state as GpuMonitorState & { setUserQuality: (q: string) => void }
-  Object.defineProperty(augmented, 'setUserQuality', {
-    value: setUserQuality,
-    writable: false,
-    enumerable: false,
-    configurable: false,
-  })
-  return augmented
+  return useMemo(() => ({ ...state, setUserQuality }), [state, setUserQuality])
 }

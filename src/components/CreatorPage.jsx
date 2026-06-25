@@ -40,6 +40,12 @@ function formatAssetBytes(value) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+function localAssetKindLabel(asset) {
+  if (asset?.type === 'mesh') return 'MESH'
+  if (asset?.type === 'screenshot') return '截图'
+  return 'STL'
+}
+
 function LocalCaseLibrary({ apiCall, toast, confirm }) {
   const [patients, setPatients] = useState([])
   const [assets, setAssets] = useState([])
@@ -74,7 +80,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
   }, [loadLocal])
 
   const shareAsset = async (asset) => {
-    const title = asset.title || 'HHOYU 火羽｜CBCT STL'
+    const title = asset.title || 'HHOYU 火羽｜CBCT 三维素材'
     const text = `HHOYU 火羽本地 CBCT 三维模型素材\n${asset.fileName || asset.outputPath || ''}`
     try {
       const result = await shareHhoyuContent({ title, text, url: window.location.href })
@@ -105,7 +111,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
     setSendingToChat(true)
     try {
       const buffer = await window.electronAPI.fs.readFileBuffer(sendingAsset.outputPath || sendingAsset.relativePath)
-      const file = new File([buffer], sendingAsset.fileName || 'cbct.stl', { type: 'model/stl' })
+      const file = new File([buffer], sendingAsset.fileName || 'cbct.stl', { type: sendingAsset.fileType || 'model/stl' })
       const form = new FormData()
       form.append('file', file, file.name)
       const upload = await apiCall('/api/im/upload', { method: 'POST', body: form })
@@ -116,9 +122,9 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
           body: sendNote.trim() || `${sendingAsset.title || 'CBCT STL'} · ${formatAssetBytes(sendingAsset.fileSizeBytes)}`,
           payload: {
             url: upload.url,
-            title: sendingAsset.title || 'CBCT STL',
+            title: sendingAsset.title || 'CBCT 三维素材',
             fileName: file.name,
-            fileType: 'model/stl',
+            fileType: sendingAsset.fileType || 'model/stl',
             sizeBytes: sendingAsset.fileSizeBytes,
             thumbnailUrl: sendingAsset.thumbnailUrl,
           },
@@ -128,7 +134,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
       setSendingAsset(null)
       setSendConversation(null)
       setSendNote('')
-      toast('STL 已发送到私信', 'success')
+      toast('素材已发送到私信', 'success')
     } catch (e) {
       toast(e.message || '发送失败', 'error')
     } finally {
@@ -137,11 +143,11 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
   }
 
   const deleteAsset = async (asset) => {
-    const ok = await confirm('确定删除这个本地 STL 素材？')
+    const ok = await confirm('确定删除这个本地素材？')
     if (!ok) return
     await removeLocalStlAsset(window.electronAPI.fs, asset.id)
     await loadLocal()
-    toast('已删除本地 STL 素材', 'success')
+    toast('已删除本地素材', 'success')
   }
 
   if (loading) return <div className="p-8 text-center text-gray-400 text-sm">加载中...</div>
@@ -149,7 +155,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
     <div className="p-12 text-center text-gray-400">
       <div className="text-4xl mb-3">💻</div>
       <p className="text-sm">暂无本地素材</p>
-      <p className="text-xs mt-1 text-gray-500">影像工作台生成的 STL 文件会显示在这里</p>
+      <p className="text-xs mt-1 text-gray-500">影像工作台生成的 Mesh / STL 文件会显示在这里</p>
     </div>
   )
   return (
@@ -169,9 +175,9 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <h3 className="font-bold text-sm text-gray-900 dark:text-white truncate">{asset.title}</h3>
-                    <p className="mt-1 text-xs text-gray-500 truncate">{asset.fileName || 'STL 文件'}</p>
+                    <p className="mt-1 text-xs text-gray-500 truncate">{asset.fileName || (asset.type === 'mesh' ? 'Mesh 素材' : 'STL 文件')}</p>
                   </div>
-                  <span className="rounded-full bg-cyan-100 px-2 py-0.5 text-[10px] font-bold text-cyan-700">STL</span>
+                  <span className="rounded-full bg-cyan-100 px-2 py-0.5 text-[10px] font-bold text-cyan-700">{localAssetKindLabel(asset)}</span>
                 </div>
                 <p className="mt-2 text-xs text-gray-400">
                   {formatAssetBytes(asset.fileSizeBytes)} · {Number(asset.triangleCount || 0).toLocaleString()} 面
@@ -254,7 +260,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
                     </div>
                   ) : null}
                   <div className="p-3">
-                    <div className="truncate text-sm font-semibold text-gray-900 dark:text-white">{sendingAsset.title || 'CBCT STL'}</div>
+                    <div className="truncate text-sm font-semibold text-gray-900 dark:text-white">{sendingAsset.title || 'CBCT 三维素材'}</div>
                     <div className="mt-1 text-xs text-gray-500">{sendingAsset.fileName}</div>
                     <div className="mt-1 text-xs text-gray-400">{formatAssetBytes(sendingAsset.fileSizeBytes)} · {Number(sendingAsset.triangleCount || 0).toLocaleString()} 面</div>
                   </div>
@@ -298,7 +304,7 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
   const [loading, setLoading] = useState(true)
   const [showModal, setShowModal] = useState(false)
   const [editingId, setEditingId] = useState(null)
-  const [playingVideo, setPlayingVideo] = useState(null)  // video_url to play in overlay
+  const [playingVideo, setPlayingVideo] = useState(null)  // { src, poster } to play in overlay
   const [form, setForm] = useState({ title: '', script: '', style: '真实风格', backend: 'comfyui', duration: '30' })
   const [saving, setSaving] = useState(false)
 
@@ -715,7 +721,7 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
                   <div className="flex items-start gap-3">
                     <div
                       className={`w-20 h-14 shrink-0 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700 flex items-center justify-center relative cursor-pointer group`}
-                      onClick={() => p.video_url && setPlayingVideo(p.video_url)}
+                      onClick={() => p.video_url && setPlayingVideo({ src: p.video_url, poster: p.cover_url || '' })}
                     >
                       {p.cover_url ? (<img src={p.cover_url} alt="" className="w-full h-full object-cover" loading="lazy" decoding="async" />) : p.video_url ? (
                         <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900">
@@ -775,7 +781,15 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
             <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setPlayingVideo(null)}>
               <div className="relative max-w-4xl w-full max-h-[90vh]" onClick={e => e.stopPropagation()}>
                 <button onClick={() => setPlayingVideo(null)} className="absolute -top-10 right-0 text-white hover:text-gray-300 text-sm font-bold z-10">✕ 关闭</button>
-                <video src={playingVideo} controls autoPlay className="w-full max-h-[85vh] rounded-lg" />
+                <video
+                  src={playingVideo.src}
+                  poster={playingVideo.poster}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                  className="w-full max-h-[85vh] rounded-lg bg-black"
+                />
               </div>
             </div>
           )}

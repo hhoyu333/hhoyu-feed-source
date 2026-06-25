@@ -85,9 +85,14 @@ export async function removeLocalStlAsset(fsApi, assetId) {
   const current = await loadLocalStlAssets(fsApi)
   const asset = current.find(item => item.id === assetId)
   const next = current.filter(item => item.id !== assetId)
-  const storedPath = asset?.relativePath || asset?.outputPath
-  if (storedPath && fsApi?.removeFile) {
-    await fsApi.removeFile(storedPath).catch(() => {})
+  const storedPaths = [
+    asset?.relativePath,
+    asset?.outputPath,
+    asset?.meshMetaPath,
+    asset?.meshBinaryPath,
+  ].filter(Boolean)
+  if (fsApi?.removeFile) {
+    await Promise.all([...new Set(storedPaths)].map(storedPath => fsApi.removeFile(storedPath).catch(() => {})))
   }
   await saveLocalStlAssets(fsApi, next)
   window.dispatchEvent(new CustomEvent('hhoyu:local-assets-updated'))

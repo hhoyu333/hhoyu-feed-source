@@ -17,8 +17,10 @@ installDesktopLogger()
 // ── GPU / Rendering flags ──
 app.commandLine.appendSwitch('use-gl', 'angle')
 app.commandLine.appendSwitch('enable-gpu-rasterization')
-app.commandLine.appendSwitch('enable-features', 'Vulkan,UseSkiaRenderer')
-app.commandLine.appendSwitch('disable-software-rasterizer')
+// Do not force Vulkan/Skia here. On Windows Electron this can route HTML5 video
+// through a GPU composition path that logs "Unsupported pixel format: -1" and
+// plays audio while the frame layer stalls. ANGLE still keeps WebGL/VTK GPU-backed.
+app.commandLine.appendSwitch('disable-features', 'Vulkan')
 
 // ── Server URL Configuration ──
 function getServerUrl(): string {
