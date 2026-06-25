@@ -70,7 +70,7 @@ import { createRoiLocalMeshRequest } from '../../imaging/mesh/roi-local-mesh'
 import { extractRoiSubVolume } from '../../imaging/mesh/roiSubVolume'
 import { generateRoiLocalMesh } from '../../imaging/mesh/generateRoiLocalMesh'
 import { createRoiLocalMeshActor } from '../../imaging/mesh/roiLocalMeshActors'
-import { getRoiLocalMeshPolyData } from '../../imaging/mesh/roiLocalMeshPolyDataCache'
+import { getRoiLocalMeshPolyData, deleteRoiLocalMeshPolyDataForRequest, clearRoiLocalMeshPolyDataCache } from '../../imaging/mesh/roiLocalMeshPolyDataCache'
 import { normalizeNativeMeshResult, polyDataToNativeMeshLayer } from '../../imaging/mesh/meshAssetSerialization'
 import { resolveVendorMeshPreset } from '../../services/dicom/vendorMeshPresets'
 
@@ -1628,9 +1628,7 @@ function VtkJsBoneWindowViewerInner({
       // Use the SAME renderWindow that owns the renderer where the mesh was
       // added. Re-reading vtkRef here could race with a VTK re-init.
       if (state.renderWindow) {
-        state.renderWindow.render()
         await new Promise(r => setTimeout(r, 80))
-        state.renderWindow.render()
       }
       renderNow('mesh-extraction')
 
@@ -1761,14 +1759,14 @@ function VtkJsBoneWindowViewerInner({
       if (toolbarMode === 'mesh' && state) {
         state.volumeActor?.setVisibility(false)
         state.ghostActor?.setVisibility(false)
-        state.renderWindow?.render()
+        scheduleRender('mesh-ready-volume-hidden')
       }
     } catch (err) {
       console.error('[MeshUI] extraction failed:', err)
       setMeshStatus('error')
       setMeshStatusText(`错误: ${err instanceof Error ? err.message : '未知'}`)
     }
-  }, [metalVisible, nativeVolumeHandleId, renderNow, series?.id, series?.manufacturer, series?.nativeHandleId, toolbarMode])
+  }, [metalVisible, nativeVolumeHandleId, renderNow, scheduleRender, series?.id, series?.manufacturer, series?.nativeHandleId, toolbarMode])
 
   const toggleMeshVisibility = useCallback(() => {
     const lm = meshLifecycleRef.current
@@ -2443,6 +2441,11 @@ function VtkJsBoneWindowViewerInner({
         warnings: result.warnings,
       })
       setRoiLocalMeshReady(result)
+      console.info('[ROI Local Mesh] lightweight result ready', {
+        requestId: result.requestId,
+        jsonSafe: true,
+        layers: result.layers.map((l) => ({ id: l.id, kind: l.kind, polyDataRefId: l.polyDataRefId, pointCount: l.pointCount, cellCount: l.cellCount })),
+      })
     } catch (err) {
       lastExtractedRoiRequestRef.current = null
       const message = err instanceof Error ? err.message : String(err)
@@ -2454,18 +2457,23 @@ function VtkJsBoneWindowViewerInner({
   // ── ROI Local Mesh · Phase 6: display result layers as actors in mesh3d ──
   // Viewer-local actor management (NOT MeshLifecycleManager) to avoid any global
   // pollution. Only ever touches the actors it created; never removeAllActors.
-  const roiLocalMeshActorsRef = useRef<Array<{ id: string; actor: any }>>([])
+  const roiLocalMeshActorsRef = useRef<Array<{ id: string; actor: any; mapper: any; polyDataRefId?: string }>>([])
   const lastDisplayedRoiLocalMeshRequestRef = useRef<string | null>(null)
   const lastRoiMeshUiStatusRef = useRef<string | null>(null)
 
   const clearRoiLocalMeshActors = useCallback(() => {
     const renderer = vtkRef.current?.renderer
+    const count = roiLocalMeshActorsRef.current.length
+    const prevReq = lastDisplayedRoiLocalMeshRequestRef.current
     for (const item of roiLocalMeshActorsRef.current) {
       try { renderer?.removeActor(item.actor) } catch { /* fail-soft */ }
+      try { item.mapper?.delete?.() } catch { /* fail-soft */ }
+      try { item.actor?.delete?.() } catch { /* fail-soft */ }
     }
     roiLocalMeshActorsRef.current = []
     currentRoiLocalMeshLayersRef.current = []
     lastDisplayedRoiLocalMeshRequestRef.current = null
+    if (count) console.info('[ROI Local Mesh] actors and polyData refs released', { requestId: prevReq, actorCount: count })
   }, [])
 
   const reportRoiLocalMeshStatus = useCallback(() => {
@@ -2496,7 +2504,11 @@ function VtkJsBoneWindowViewerInner({
     if (lastDisplayedRoiLocalMeshRequestRef.current === result.requestId) return
     const renderer = vtkRef.current?.renderer
     if (!renderer) return
+    const oldRequestId = lastDisplayedRoiLocalMeshRequestRef.current
     clearRoiLocalMeshActors()
+    if (oldRequestId && oldRequestId !== result.requestId) {
+      deleteRoiLocalMeshPolyDataForRequest(oldRequestId)
+    }
     // Hide the global six-layer mesh so ONLY the local ROI mesh is visible.
     try {
       const lmgr = meshLifecycleRef.current
@@ -2507,7 +2519,7 @@ function VtkJsBoneWindowViewerInner({
       const bundle = createRoiLocalMeshActor(layer)
       if (!bundle?.actor) continue
       renderer.addActor(bundle.actor as any)
-      roiLocalMeshActorsRef.current.push({ id: bundle.id, actor: bundle.actor })
+      roiLocalMeshActorsRef.current.push({ id: bundle.id, actor: bundle.actor, mapper: bundle.mapper, polyDataRefId: bundle.polyDataRefId })
     }
     currentRoiLocalMeshLayersRef.current = result.layers
       .filter((layer: any) => layer.kind === 'ghost-bone' || layer.kind === 'local-tooth-root')
@@ -2518,7 +2530,7 @@ function VtkJsBoneWindowViewerInner({
       })
       .filter(Boolean)
     lastDisplayedRoiLocalMeshRequestRef.current = result.requestId
-    console.info('[ROI Local Mesh] actors displayed', {
+    console.info('[ROI Local Mesh] actors displayed from polyData cache', {
       requestId: result.requestId,
       actors: roiLocalMeshActorsRef.current.map((x) => x.id),
     })
@@ -2545,8 +2557,8 @@ function VtkJsBoneWindowViewerInner({
     return () => unsub()
   }, [toolbarMode, ready, tryExtractRoiSubVolume, tryDisplayRoiLocalMesh, reportRoiLocalMeshStatus, clearRoiLocalMeshActors])
 
-  // Clean up ROI local actors on unmount
-  useEffect(() => () => clearRoiLocalMeshActors(), [clearRoiLocalMeshActors])
+  // Clean up ROI local actors + polyData cache on unmount
+  useEffect(() => () => { clearRoiLocalMeshActors(); clearRoiLocalMeshPolyDataCache() }, [clearRoiLocalMeshActors])
 
   const collectCurrentNativeMesh = useCallback(() => {
     const fromNative = normalizeNativeMeshResult(currentMeshNativeResultRef.current)
@@ -2663,7 +2675,7 @@ function VtkJsBoneWindowViewerInner({
           r.actor.getProperty().setSpecularPower?.(28)
         }
         state.renderer.addActor(r.actor)
-        roiLocalMeshActorsRef.current.push({ id: layer.id || layer.kind, actor: r.actor })
+        roiLocalMeshActorsRef.current.push({ id: layer.id || layer.kind, actor: r.actor, mapper: r.mapper, polyDataRefId: layer.polyDataRefId })
         currentRoiLocalMeshLayersRef.current.push(layer)
       }
       ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lm.hideMesh(id))
@@ -2675,7 +2687,6 @@ function VtkJsBoneWindowViewerInner({
     setMeshStatusText(statusLabel)
     state.volumeActor?.setVisibility(false)
     state.ghostActor?.setVisibility(false)
-    state.renderWindow?.render?.()
     scheduleRender('mesh-asset-open')
   }, [airwayVisible, clearRoiLocalMeshActors, mandibleVisible, metalVisible, scheduleRender, teethVisible])
 

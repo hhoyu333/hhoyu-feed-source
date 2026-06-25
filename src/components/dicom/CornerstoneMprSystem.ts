@@ -117,6 +117,8 @@ export async function createMprSystem(
   // ── ResliceCursor — single source of truth for crosshair ──
   let resliceCursorInitialized = false
   let lastWorldPos: [number, number, number] | null = null
+  let renderFrame = 0
+  let destroyed = false
 
   async function initResliceCursor(volume: any): Promise<void> {
     if (resliceCursorInitialized) return
@@ -166,13 +168,28 @@ export async function createMprSystem(
    * Render all viewports.
    */
   function render(): void {
-    renderingEngine.renderViewports(Object.values(viewportIds))
+    if (destroyed) return
+    if (typeof window === 'undefined' || !window.requestAnimationFrame) {
+      renderingEngine.renderViewports(Object.values(viewportIds))
+      return
+    }
+    if (renderFrame) return
+    renderFrame = window.requestAnimationFrame(() => {
+      renderFrame = 0
+      if (destroyed) return
+      renderingEngine.renderViewports(Object.values(viewportIds))
+    })
   }
 
   /**
    * Destroy the system.
    */
   function destroy(): void {
+    destroyed = true
+    if (renderFrame && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(renderFrame)
+      renderFrame = 0
+    }
     tools.ToolGroupManager.destroyToolGroup(mprToolGroupId)?.catch?.(() => {})
     tools.ToolGroupManager.destroyToolGroup(volumeToolGroupId)?.catch?.(() => {})
     renderingEngine.destroy()

@@ -20,6 +20,8 @@ export type NerveCanalTube = {
   polyData: any
   points: any
   lines: any
+  pointValues?: Float32Array
+  lineValues?: Uint32Array
 }
 
 /**
@@ -70,16 +72,29 @@ export function updateNerveCanalTube(tube: NerveCanalTube, data: NerveCanalTubeD
   const smoothed = controlPoints.length >= 2
     ? cleanPoints(catmullRom(controlPoints), 0.01)
     : []
-  const pointValues = new Float32Array(smoothed.length * 3)
+  const requiredPointValues = smoothed.length * 3
+  const pointValues = tube.pointValues?.length === requiredPointValues
+    ? tube.pointValues
+    : new Float32Array(requiredPointValues)
+  tube.pointValues = pointValues
   smoothed.forEach((point, index) => {
     pointValues[index * 3] = point.x
     pointValues[index * 3 + 1] = point.y
     pointValues[index * 3 + 2] = point.z
   })
   tube.points.setData(pointValues, 3)
-  tube.lines.setData(smoothed.length >= 2
-    ? new Uint32Array([smoothed.length, ...smoothed.map((_, index) => index)])
-    : new Uint32Array())
+  const requiredLineValues = smoothed.length >= 2 ? smoothed.length + 1 : 0
+  const lineValues = tube.lineValues?.length === requiredLineValues
+    ? tube.lineValues
+    : new Uint32Array(requiredLineValues)
+  tube.lineValues = lineValues
+  if (requiredLineValues > 0) {
+    lineValues[0] = smoothed.length
+    for (let index = 0; index < smoothed.length; index += 1) {
+      lineValues[index + 1] = index
+    }
+  }
+  tube.lines.setData(lineValues)
   tube.polyData.modified()
   tube.tubeFilter.setRadius(Math.max(0.5, Math.min(5, data.radius || 1.5)))
   tube.tubeFilter.modified()

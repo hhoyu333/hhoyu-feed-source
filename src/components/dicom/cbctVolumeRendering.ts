@@ -37,6 +37,21 @@ type StyleDefinition = {
 
 type AdaptiveTransferDefinition = Pick<StyleDefinition, 'colors' | 'opacity' | 'gradient'>
 const scalarStatsCache = new WeakMap<object, ScalarStats | null>()
+const viewportRenderFrames = new WeakMap<object, number>()
+
+function scheduleViewportRender(viewport: any) {
+  if (!viewport?.render) return
+  if (typeof window === 'undefined' || !window.requestAnimationFrame) {
+    viewport.render()
+    return
+  }
+  if (viewportRenderFrames.has(viewport)) return
+  const frame = window.requestAnimationFrame(() => {
+    viewportRenderFrames.delete(viewport)
+    viewport.render()
+  })
+  viewportRenderFrames.set(viewport, frame)
+}
 
 export const CBCT_RENDERING_STYLES: Record<CbctRenderingStyle, StyleDefinition> = {
   clinical: {
@@ -408,7 +423,7 @@ export function resetCbctCameraToFront(viewport: any) {
     viewUp: [0, 0, 1],
   })
   viewport.resetCamera()
-  viewport.render()
+  scheduleViewportRender(viewport)
 }
 
 export function setCbctRenderQuality(
@@ -430,7 +445,7 @@ export function setCbctRenderQuality(
   viewport?.setProperties?.({ sampleDistanceMultiplier: multiplier })
   mapper?.setAutoAdjustSampleDistances?.(true)
   property?.setComputeNormalFromOpacity?.(quality === 'fine' && !interacting)
-  viewport?.render?.()
+  scheduleViewportRender(viewport)
 }
 
 export function applyCbctBlendMode(viewport: any, blendMode: CbctBlendMode) {
@@ -440,7 +455,7 @@ export function applyCbctBlendMode(viewport: any, blendMode: CbctBlendMode) {
   else if (blendMode === 'minip') mapper.setBlendModeToMinimumIntensity?.()
   else if (blendMode === 'average') mapper.setBlendModeToAverageIntensity?.()
   else mapper.setBlendModeToComposite?.()
-  viewport.render()
+  scheduleViewportRender(viewport)
 }
 
 export function applyCbctRenderingStyle(
