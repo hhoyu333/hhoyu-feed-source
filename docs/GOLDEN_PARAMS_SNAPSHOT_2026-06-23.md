@@ -116,3 +116,37 @@ airwayThreshold:        vendorPreset.airwayThresholdHint
 - 换厂商/数据失配 → 阈值已自适应；厂商值仅作先验护栏
 
 > 详细原理见同目录 `CBCT_VENDOR_PARAM_LOGIC_*` 与 `MESH3D_RENDERING_SOLUTION_*`。
+
+---
+
+## 八、内部观察 3D · 两模式渲染逻辑（2026-06-25 新增）
+
+**目标**：医学检查 / 医患沟通 两个按钮职责清晰、显示逻辑互不干扰。
+
+| 按钮（volume 模式） | viewMode | profile | 梯度不透明度 | 期望效果 |
+|---|---|---|---|---|
+| **医学检查** | `clinical` | `paperQuality` | **剖开时开**（开窗/聚焦/ROI 任一） | 剖面显示精细骨内结构、牙髓腔、植体螺丝腔 |
+| **医患沟通** | `communication` | `patientComm` | **永远关** | 骨面始终光滑，无精细内部（= 今天之前的观感）；ghost 骨开 |
+
+**关键实现**（`VtkJsBoneWindowViewer.tsx`）：
+- `syncCutOpenDetail()`：`showDetail = viewModeRef.current === 'clinical' && cutting`，只有 clinical 且在剖开时才 `setUseGradientOpacity(true)`；否则一律关。
+- `cutting = depthRef>0 || focusModeRef!=='none' || roiEnabledRef`（开窗/聚焦/ROI 都算剖开）。
+- 由 effect `[depth, focusMode, roiActive]` + `applyViewMode` 切换时各调一次 → **幂等**，反复切换不累积漂移（这是"反复切换掉画质"的根因修复）。
+- `viewModeRef` 与 `viewMode` state 同步（含 mesh 模式直接 `setViewMode` 的情况）。
+
+**剖开梯度 ramp（4 个可调数，`syncCutOpenDetail` 内）**：
+```
+GradientOpacityMinimumValue=4,   MinimumOpacity=0.0   // 平坦内部 → 透明
+GradientOpacityMaximumValue=160, MaximumOpacity=1.0   // 强边界 → 不透明
+```
+- 细节太弱 → 调低 Max（80–120）；太噪 → 调高 Max 或抬高 Min。
+
+> 注意：`applyTransfer` 第 642 行 `setUseGradientOpacity(0, false)` 写死 false（CDX 兼容）——梯度的"开"完全由 `syncCutOpenDetail` 接管，**勿在 applyTransfer 里改回按 profile 开梯度**，否则又会和模式门槛打架。
+
+## 九、易回退的坑（务必保留，2026-06-25）
+
+1. **渲染质量 / ROI 聚焦按钮：禁止 `Object.entries([[...]])` 包裹数组**
+   - 4 处按钮（2×渲染质量 high/standard/screenshot/fast、2×聚焦 none/nerve/custom）必须直接 `([[...]] as Array<[T,string]>).map(([id,label])=>…)`。
+   - 一旦套上 `Object.entries`，id 会变成 `'0'/'1'/'2'`、label 变成数组 → `VTK_VOLUME_QUALITY_PROFILES['0']` undefined → 点击崩 `voxelStepMultiplier`，按钮文字显示成 "high高清体绘制"。
+2. **行尾**：仓库已加 `.gitattributes`（`* text=auto eol=lf`）。改文件用保留行尾的写法，避免整仓 CRLF/LF 噪音 diff。
+3. **梯度归属**：剖开梯度只由 `syncCutOpenDetail` 控制，且只在 `clinical` 模式生效。

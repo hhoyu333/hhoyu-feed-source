@@ -6,6 +6,8 @@ import PanoramicViewer from './PanoramicViewer.tsx'
 import VtkJsBoneWindowViewer from './VtkJsBoneWindowViewer.tsx'
 import { createContextRegistry } from '../../../packages/imaging-engine/src/rendering/render-context-manager'
 import { dispatch, on, type ImagingEvent } from '../../imaging/event-bus/imaging-event-bus'
+import { installRoiLocalMeshOrchestrator, uninstallRoiLocalMeshOrchestrator } from '../../imaging/mesh/roiLocalMeshOrchestrator'
+import { getClinicalState, clearRoiLocalMesh } from '../../imaging/state/clinicalState'
 
 export type ViewerMode = 'cornerstoneStack' | 'volumeClipping' | 'panoramic' | 'mesh3d'
 
@@ -174,6 +176,33 @@ export default function CornerstoneViewportLayout({
     return () => window.removeEventListener('hhoyu:open-volume-clipping', handler)
   }, [onModeChange])
 
+  // Install the ROI Local Mesh orchestrator once at the shared layout level
+  // (NOT inside the per-instance viewers, to avoid double registration). (Phase 3)
+  useEffect(() => {
+    installRoiLocalMeshOrchestrator()
+    if (typeof window !== 'undefined') {
+      ;(window as any).debugOpenMesh3d = () => {
+        window.dispatchEvent(new CustomEvent('hhoyu:open-mesh3d', { detail: { source: 'debug' } }))
+      }
+      ;(window as any).debugGenerateRoiLocalMeshEvent = () => {
+        const state = getClinicalState()
+        console.log('[ROI Local Mesh] debug state', state.roiBox, state.localMesh)
+      }
+    }
+    return () => uninstallRoiLocalMeshOrchestrator()
+  }, [])
+
+  // Listen for ROI Local Mesh → mesh3d mode switch (mirror of open-volume-clipping)
+  useEffect(() => {
+    const handleOpenMesh3d = (event: Event) => {
+      const detail = (event as CustomEvent).detail
+      console.info('[ROI Local Mesh] open-mesh3d received in layout', detail)
+      onModeChange('mesh3d')
+    }
+    window.addEventListener('hhoyu:open-mesh3d', handleOpenMesh3d)
+    return () => window.removeEventListener('hhoyu:open-mesh3d', handleOpenMesh3d)
+  }, [onModeChange])
+
   return (
     <section className="h-full min-h-[580px] flex flex-col bg-gray-950">
       <div className="px-4 py-3 border-b border-gray-800 flex flex-wrap items-center justify-between gap-3 text-gray-200">
@@ -188,7 +217,7 @@ export default function CornerstoneViewportLayout({
               type="button"
               disabled={item.id !== 'cornerstoneStack' && !series?.slices?.length}
               title={!series?.slices?.length && item.id !== 'cornerstoneStack' ? '请先解析 DICOM 序列' : undefined}
-              onClick={() => onModeChange(item.id)}
+              onClick={() => { if (item.id === 'mesh3d') clearRoiLocalMesh(); onModeChange(item.id) }}
               className={`h-8 px-3 rounded-md text-xs border transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                 mode === item.id
                   ? 'bg-blue-600 border-blue-500 text-white'

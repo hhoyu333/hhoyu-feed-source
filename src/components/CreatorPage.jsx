@@ -694,50 +694,6 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
           </div>
         )}
         {libraryMode === 'cloud' ? (<>
-          <div className="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-gray-900 dark:text-white">医学沟通素材</h2>
-                <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">CBCT 沟通截图、AI 沟通图和病例说明先保存在这里，再由你决定发帖、私信或外部分享。</p>
-              </div>
-              <button onClick={loadMaterials} className="rounded-full bg-gray-100 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700">刷新</button>
-            </div>
-            {materials.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-5 text-center text-sm text-gray-400 dark:border-gray-800">
-                暂无医学素材。可在医学影像页点击“沟通截图”，框选后保存到素材库。
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {materials.slice(0, 6).map(material => (
-                  <article key={material.id} className="overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-                    <div className="aspect-video bg-gray-100 dark:bg-black">
-                      {material.thumbnail_url || material.file_url ? (
-                        <img src={material.thumbnail_url || material.file_url} alt="" className="h-full w-full object-cover" loading="lazy" />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-3xl text-gray-300">📎</div>
-                      )}
-                    </div>
-                    <div className="p-3">
-                      <div className="flex items-start gap-2">
-                        <div className="min-w-0 flex-1">
-                          <h3 className="truncate text-sm font-semibold text-gray-900 dark:text-white">{material.title || '医学沟通素材'}</h3>
-                          <p className="mt-1 line-clamp-2 text-xs text-gray-500 dark:text-gray-400">{material.description || '已保存到云端素材库，等待用户确认后再分享。'}</p>
-                        </div>
-                        <span className="rounded-full bg-cyan-50 px-2 py-0.5 text-[10px] text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300">
-                          {material.type === 'screenshot' ? '截图' : material.type}
-                        </span>
-                      </div>
-                      <div className="mt-3 flex items-center justify-end gap-1.5">
-                        <button type="button" onClick={() => handlePublishMaterial(material)} className="rounded-full bg-green-50 px-3 py-1.5 text-xs font-medium text-green-600 hover:bg-green-100 dark:bg-green-950/40 dark:text-green-300" title="发帖">发帖</button>
-                        <button type="button" onClick={() => handleShareMaterial(material)} className="rounded-full bg-purple-50 px-3 py-1.5 text-xs font-medium text-purple-600 hover:bg-purple-100 dark:bg-purple-950/40 dark:text-purple-300">分享</button>
-                        <button type="button" onClick={() => handleDeleteMaterial(material.id)} className="rounded-full bg-red-50 px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-300">删除</button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </div>
           <div className="px-4 py-3 flex gap-4 text-sm text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-800">
             <span>全部 <strong className="text-gray-900 dark:text-white">{projects.length}</strong></span>
             <span>生成中 <strong className="text-yellow-600 dark:text-yellow-400">{projects.filter(p => p.status === 'generating').length}</strong></span>
@@ -761,8 +717,10 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
                       className={`w-20 h-14 shrink-0 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700 flex items-center justify-center relative cursor-pointer group`}
                       onClick={() => p.video_url && setPlayingVideo(p.video_url)}
                     >
-                      {p.cover_url ? (<img src={p.cover_url} alt="" className="w-full h-full object-cover" />) : p.video_url ? (
-                        <video src={p.video_url} className="w-full h-full object-cover" preload="metadata" muted />
+                      {p.cover_url ? (<img src={p.cover_url} alt="" className="w-full h-full object-cover" loading="lazy" decoding="async" />) : p.video_url ? (
+                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900">
+                          <svg className="w-7 h-7 text-white/80" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                        </div>
                       ) : (
                         <svg className="w-6 h-6 text-gray-300 dark:text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z" /></svg>
                       )}
@@ -821,7 +779,53 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
               </div>
             </div>
           )}
-        </>) : <LocalCaseLibrary apiCall={apiCall} toast={toast} confirm={confirm} />}
+        </>) : (<>
+          <div className="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-gray-900 dark:text-white">医学沟通素材</h2>
+                <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">CBCT 沟通截图、AI 沟通图和病例说明先保存在这里，再由你决定发帖、私信或外部分享。</p>
+              </div>
+              <button onClick={loadMaterials} className="rounded-full bg-gray-100 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700">刷新</button>
+            </div>
+            {materials.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-5 text-center text-sm text-gray-400 dark:border-gray-800">
+                暂无医学素材。可在医学影像页点击“沟通截图”，框选后保存到素材库。
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {materials.slice(0, 6).map(material => (
+                  <article key={material.id} className="overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
+                    <div className="aspect-video bg-gray-100 dark:bg-black">
+                      {material.thumbnail_url || material.file_url ? (
+                        <img src={material.thumbnail_url || material.file_url} alt="" className="h-full w-full object-cover" loading="lazy" />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-3xl text-gray-300">📎</div>
+                      )}
+                    </div>
+                    <div className="p-3">
+                      <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="truncate text-sm font-semibold text-gray-900 dark:text-white">{material.title || '医学沟通素材'}</h3>
+                          <p className="mt-1 line-clamp-2 text-xs text-gray-500 dark:text-gray-400">{material.description || '已保存到云端素材库，等待用户确认后再分享。'}</p>
+                        </div>
+                        <span className="rounded-full bg-cyan-50 px-2 py-0.5 text-[10px] text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300">
+                          {material.type === 'screenshot' ? '截图' : material.type}
+                        </span>
+                      </div>
+                      <div className="mt-3 flex items-center justify-end gap-1.5">
+                        <button type="button" onClick={() => handlePublishMaterial(material)} className="rounded-full bg-green-50 px-3 py-1.5 text-xs font-medium text-green-600 hover:bg-green-100 dark:bg-green-950/40 dark:text-green-300" title="发帖">发帖</button>
+                        <button type="button" onClick={() => handleShareMaterial(material)} className="rounded-full bg-purple-50 px-3 py-1.5 text-xs font-medium text-purple-600 hover:bg-purple-100 dark:bg-purple-950/40 dark:text-purple-300">分享</button>
+                        <button type="button" onClick={() => handleDeleteMaterial(material.id)} className="rounded-full bg-red-50 px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-300">删除</button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+          <LocalCaseLibrary apiCall={apiCall} toast={toast} confirm={confirm} />
+        </>)}
       </>)}
 
       {/* ════════════════ TAB: 医学影像 ════════════════ */}

@@ -2,6 +2,7 @@ import { useState, memo } from 'react'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { useQueryClient } from '@tanstack/react-query'
+import { shareHhoyuContent } from '../utils/share.js'
 
 function ActionBar({ tweet, onLike, onComment, onBookmark, onRetweet, onShared }) {
   const [animating, setAnimating] = useState(false)
@@ -76,12 +77,8 @@ function ActionBar({ tweet, onLike, onComment, onBookmark, onRetweet, onShared }
       // Paid sharing must settle before exposing a shareable link.
       if (shareCost > 0) await recordShare()
 
-      if (navigator.share) {
-        await navigator.share({ title, text, url })
-      } else {
-        await navigator.clipboard.writeText(url)
-        toast('链接已复制到剪贴板', 'success')
-      }
+      // Unified share: web → system share sheet; desktop → ShareModal (微信/朋友圈/小红书/抖音)
+      await shareHhoyuContent({ title, text, url })
 
       if (shareCost === 0) await recordShare()
     } catch (e) {

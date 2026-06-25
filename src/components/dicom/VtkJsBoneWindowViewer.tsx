@@ -65,7 +65,11 @@ import {
 import { defaultOverlay, drawMedicalOverlay } from '../../imaging/screenshot/medical-overlay'
 import { Interactive3DErrorBoundary } from './Interactive3DErrorBoundary'
 import { mountOrchestrator, unmountOrchestrator } from '../../imaging/state/clinical-orchestrator'
-import { updateClinicalState, getClinicalState } from '../../imaging/state/clinicalState'
+import { updateClinicalState, getClinicalState, setRoiLocalMeshQueued, setRoiLocalMeshReady, setRoiLocalMeshFailed, subscribeClinicalState } from '../../imaging/state/clinicalState'
+import { createRoiLocalMeshRequest } from '../../imaging/mesh/roi-local-mesh'
+import { extractRoiSubVolume } from '../../imaging/mesh/roiSubVolume'
+import { generateRoiLocalMesh } from '../../imaging/mesh/generateRoiLocalMesh'
+import { createRoiLocalMeshActor } from '../../imaging/mesh/roiLocalMeshActors'
 import { resolveVendorMeshPreset } from '../../services/dicom/vendorMeshPresets'
 
 // ── Mesh pipeline imports ──
@@ -1019,6 +1023,9 @@ function VtkJsBoneWindowViewerInner({
   const setJawViewPresetRef = useRef(setJawViewPreset)
   useEffect(() => { setJawViewPresetRef.current = setJawViewPreset }, [setJawViewPreset])
   const [viewMode, setViewMode] = useState<'clinical' | 'communication'>('clinical')
+  // Latest-value ref so the stable syncCutOpenDetail callback can read the current
+  // view mode. 医学检查(clinical)=剖开显精细内部; 医患沟通(communication)=骨面光滑无梯度。
+  const viewModeRef = useRef<'clinical' | 'communication'>('clinical')
   const [ghostBoneEnabled, setGhostBoneEnabled] = useState(true)
   const [hardBoneMode, setHardBoneMode] = useState(false)
   const [clinicalView, setClinicalView] = useState<ClinicalView | null>(null)
@@ -1078,10 +1085,37 @@ function VtkJsBoneWindowViewerInner({
   }, [])
   ;(window as any).__syncCanal = syncCanalVisibility
 
+  // ── Cut-open internal detail (gradient-magnitude opacity) ──
+  // Reveals INTERNAL structure on ANY cut surface — depth clip, focus, or ROI —
+  // by enabling gradient opacity whenever `cutting` is active: homogeneous interiors
+  // stay transparent while density boundaries (enamel, cortical bone, screw threads,
+  // pulp-chamber walls) become opaque. Tune the 4 ramp numbers to taste.
+  const syncCutOpenDetail = useCallback(() => {
+    const state = vtkRef.current
+    const prop = state?.volumeActor?.getProperty?.()
+    if (!prop) return
+    // Only 医学检查(clinical) reveals fine internal structure on a cut surface;
+    // 医患沟通(communication) stays smooth (gradient off) regardless of cutting.
+    const cutting = depthRef.current > 0 || focusModeRef.current !== 'none' || roiEnabledRef.current
+    const showDetail = viewModeRef.current === 'clinical' && cutting
+    prop.setUseGradientOpacity?.(0, showDetail)
+    if (showDetail) {
+      prop.setGradientOpacityMinimumValue?.(0, 4)
+      prop.setGradientOpacityMinimumOpacity?.(0, 0.0)
+      prop.setGradientOpacityMaximumValue?.(0, 160)
+      prop.setGradientOpacityMaximumOpacity?.(0, 1.0)
+    }
+  }, [])
+
   // Sync canal visibility when depth, focus, or ROI changes
   useEffect(() => {
     syncCanalVisibility()
   }, [depth, focusMode])
+
+  // Sync cut-open internal detail when depth, focus, or ROI changes
+  useEffect(() => {
+    syncCutOpenDetail()
+  }, [depth, focusMode, roiActive])
 
   const syncGhostVisibility = useCallback((state: any, forceVisible?: boolean) => {
     if (!state?.ghostActor) return
@@ -1360,23 +1394,9 @@ function VtkJsBoneWindowViewerInner({
       state.mapper.removeAllClippingPlanes()
       if (shouldClip) state.mapper.addClippingPlane(state.clipPlane)
       state.clipAttached = shouldClip
-      // ── Cut-open internal detail ──
-      // Enable gradient-magnitude opacity while clipping so the cut surface reveals
-      // INTERNAL structure (pulp chamber, trabecular bone, implant screw cavity):
-      // homogeneous interiors stay transparent, density boundaries become opaque.
-      // Disabled when not clipping to keep the outer surface smooth/solid.
-      const prop = state.volumeActor?.getProperty?.()
-      if (prop) {
-        prop.setUseGradientOpacity?.(0, shouldClip)
-        if (shouldClip) {
-          // Boundary-emphasis ramp (raw-scalar gradient): flat interior → transparent,
-          // strong edges → opaque. Tune these 4 numbers to taste.
-          prop.setGradientOpacityMinimumValue?.(0, 4)
-          prop.setGradientOpacityMinimumOpacity?.(0, 0.0)
-          prop.setGradientOpacityMaximumValue?.(0, 160)
-          prop.setGradientOpacityMaximumOpacity?.(0, 1.0)
-        }
-      }
+      // ── Cut-open internal detail ── now owned by the syncCutOpenDetail()
+      // effect, driven by the unified `cutting` state (depth OR focus OR ROI), so the
+      // gradient-magnitude opacity also reveals inner structure on ROI/focus cuts.
     }
     updatePlaneSource(state.planeSource, imageData, origin, normal)
     state.planeActor.setVisibility(shouldClip)
@@ -1727,6 +1747,10 @@ function VtkJsBoneWindowViewerInner({
       })
       setMeshStatusText(`已生成 ${(triCount / 1000).toFixed(1)}K 三角形`)
       setMeshStatus('ready')
+      // Race guard: if a ROI local mesh is already shown, keep the global hidden.
+      if (getClinicalState().localMesh?.status === 'ready') {
+        ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lm.hideMesh(id))
+      }
       // 3D骨面模式下隐藏体数据，只显示骨面 Mesh
       if (toolbarMode === 'mesh' && state) {
         state.volumeActor?.setVisibility(false)
@@ -2289,11 +2313,53 @@ function VtkJsBoneWindowViewerInner({
     communication: 'patientComm',
   }
   const applyViewMode = useCallback((next: 'clinical' | 'communication') => {
+    viewModeRef.current = next
     setViewMode(next)
     const profile = VIEW_MODE_PROFILES[next]
     updateStyle(profile)
     setGhostBoneEnabled(next === 'communication')
+    // Re-settle cut-open gradient for the new mode (idempotent → repeated
+    // switching no longer drifts in quality): clinical re-enables detail when
+    // currently cutting; communication forces it off for a smooth bone surface.
+    syncCutOpenDetail()
   }, [])
+
+  // ── ROI Local High-Quality Mesh: capture current ROI → dispatch intent only ──
+  // Phase 2: this button ONLY emits an intent. No mesh generation, no mode switch,
+  // and no scalarData access here (those live in the orchestrator / mesh3d instance).
+  const handleGenerateRoiLocalMesh = useCallback(() => {
+    const clinical = getClinicalState()
+    // ROI may live in ClinicalState (CPR source) OR in this viewer's local ref
+    // (ROI created inside 内部观察 3D never writes ClinicalState.roiBox). Accept
+    // either, otherwise the button looks dead when the ROI came from the 3D view.
+    const roiBox = clinical.roiBox || roiBoxRef.current
+    console.info('[ROI Local Mesh] button clicked', {
+      toolbarMode,
+      hasRoiBox: Boolean(roiBox),
+      fromClinicalState: Boolean(clinical.roiBox),
+      fromViewerRef: Boolean(roiBoxRef.current),
+      state: clinical.localMesh,
+    })
+    if (!roiBox) {
+      console.warn('[ROI Local Mesh] No ROI available')
+      onStatusChange?.('请先从 CPR 或内部观察 3D 创建局部观察 ROI。')
+      return
+    }
+    const normalized = normalizeRoiBox(roiBox)
+    const roi = (('box' in normalized) ? normalized.box : normalized) as RoiBox
+    const request = createRoiLocalMeshRequest({
+      roi,
+      source: 'volumeClipping',
+      quality: 'balanced',
+      includeNerve: true,
+      includeGhostBone: true,
+      toothEnhance: true,
+    })
+    setRoiLocalMeshQueued(request)
+    console.info('[ROI Local Mesh] dispatching generate event', request)
+    window.dispatchEvent(new CustomEvent('hhoyu:generate-roi-local-mesh', { detail: request }))
+    console.info('[ROI Local Mesh] generate event dispatched', request.requestId)
+  }, [onStatusChange, toolbarMode])
 
   // Apply default viewMode once VTK is ready (avoids race on mount)
   useEffect(() => {
@@ -2306,6 +2372,164 @@ function VtkJsBoneWindowViewerInner({
     if (toolbarMode !== 'mesh' || !ready || meshStatus !== 'idle') return
     triggerMeshExtraction()
   }, [toolbarMode, ready])
+
+  // ── ROI Local Mesh · Phase 4: consume running request → extract ROI sub-volume ──
+  // Runs ONLY in the mesh3d instance, using THIS instance's own imagingVolume.
+  // No mesh generation, no vtk.js, no MeshLifecycle here — sub-volume stats only.
+  const lastExtractedRoiRequestRef = useRef<string | null>(null)
+  const lastRoiSubVolumeStatsRef = useRef<any>(null)
+  const tryExtractRoiSubVolume = useCallback(() => {
+    if (toolbarMode !== 'mesh') return
+    const lm = getClinicalState().localMesh
+    if (!lm || lm.status !== 'running' || !lm.currentRequest) return
+    const req = lm.currentRequest
+    if (lastExtractedRoiRequestRef.current === req.requestId) return
+    const imagingVolume = vtkRef.current?.imagingVolume
+    const scalarData = imagingVolume?.scalarData
+    const geometry = imagingVolume?.geometry
+    if (!scalarData || !geometry) {
+      console.debug('[ROI Local Mesh] waiting for mesh volume')
+      return
+    }
+    lastExtractedRoiRequestRef.current = req.requestId
+    try {
+      const sub = extractRoiSubVolume({
+        roi: req.roi,
+        scalarData,
+        dimensions: geometry.dimensions,
+        spacing: geometry.spacing,
+        origin: geometry.origin,
+        direction: geometry.direction,
+        quality: req.quality,
+      })
+      lastRoiSubVolumeStatsRef.current = {
+        requestId: req.requestId,
+        dims: sub.dims,
+        voxelCount: sub.stats.voxelCount,
+        min: sub.stats.min,
+        max: sub.stats.max,
+        mean: sub.stats.mean,
+        durationMs: sub.stats.durationMs,
+        warnings: sub.warnings,
+      }
+      console.info('[ROI Local Mesh] sub-volume extracted', {
+        requestId: req.requestId,
+        dims: sub.dims,
+        spacing: sub.spacing,
+        voxelCount: sub.stats.voxelCount,
+        min: sub.stats.min,
+        max: sub.stats.max,
+        mean: sub.stats.mean,
+        durationMs: sub.stats.durationMs,
+        originalAabbDims: sub.stats.originalAabbDims,
+        sampledEvery: sub.stats.sampledEvery,
+        warnings: sub.warnings,
+      })
+      // Phase 5: generate local mesh layers (vtk.js marching cubes) → mark ready.
+      const result = generateRoiLocalMesh({ request: req, subVolume: sub })
+      console.info('[ROI Local Mesh] result generated', {
+        requestId: result.requestId,
+        layerKinds: result.layers.map((l) => l.kind),
+        triangleCount: result.stats.triangleCount,
+        durationMs: result.stats.durationMs,
+        warnings: result.warnings,
+      })
+      setRoiLocalMeshReady(result)
+    } catch (err) {
+      lastExtractedRoiRequestRef.current = null
+      const message = err instanceof Error ? err.message : String(err)
+      console.error('[ROI Local Mesh] generation failed', err)
+      setRoiLocalMeshFailed(message, req)
+    }
+  }, [toolbarMode])
+
+  // ── ROI Local Mesh · Phase 6: display result layers as actors in mesh3d ──
+  // Viewer-local actor management (NOT MeshLifecycleManager) to avoid any global
+  // pollution. Only ever touches the actors it created; never removeAllActors.
+  const roiLocalMeshActorsRef = useRef<Array<{ id: string; actor: any }>>([])
+  const lastDisplayedRoiLocalMeshRequestRef = useRef<string | null>(null)
+  const lastRoiMeshUiStatusRef = useRef<string | null>(null)
+
+  const clearRoiLocalMeshActors = useCallback(() => {
+    const renderer = vtkRef.current?.renderer
+    for (const item of roiLocalMeshActorsRef.current) {
+      try { renderer?.removeActor(item.actor) } catch { /* fail-soft */ }
+    }
+    roiLocalMeshActorsRef.current = []
+    lastDisplayedRoiLocalMeshRequestRef.current = null
+  }, [])
+
+  const reportRoiLocalMeshStatus = useCallback(() => {
+    if (toolbarMode !== 'mesh') return
+    const lm = getClinicalState().localMesh
+    if (!lm || lm.status === lastRoiMeshUiStatusRef.current) return
+    lastRoiMeshUiStatusRef.current = lm.status
+    if (lm.status === 'running') onStatusChange('正在生成局部 Mesh...')
+    else if (lm.status === 'ready') onStatusChange(`ROI Local Mesh 就绪 · ${lm.result?.layers.length ?? 0} 层 · ${lm.result?.stats.triangleCount ?? 0} 三角`)
+    else if (lm.status === 'failed') onStatusChange('局部 Mesh 生成失败')
+  }, [toolbarMode, onStatusChange])
+
+  const tryDisplayRoiLocalMesh = useCallback(() => {
+    if (toolbarMode !== 'mesh') return
+    const lm = getClinicalState().localMesh
+    if (!lm || lm.status === 'idle' || lm.status === 'failed') {
+      // Local flow ended → drop ROI actors and restore the global mesh visibility.
+      if (roiLocalMeshActorsRef.current.length) clearRoiLocalMeshActors()
+      try {
+        const lmgr = meshLifecycleRef.current
+        ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lmgr.showMesh(id))
+      } catch { /* ignore */ }
+      scheduleRender('roi-local-mesh-restore')
+      return
+    }
+    if (lm.status !== 'ready' || !lm.result) return
+    const result = lm.result
+    if (lastDisplayedRoiLocalMeshRequestRef.current === result.requestId) return
+    const renderer = vtkRef.current?.renderer
+    if (!renderer) return
+    clearRoiLocalMeshActors()
+    // Hide the global six-layer mesh so ONLY the local ROI mesh is visible.
+    try {
+      const lmgr = meshLifecycleRef.current
+      ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lmgr.hideMesh(id))
+    } catch { /* ignore */ }
+    for (const layer of result.layers) {
+      if (layer.kind !== 'ghost-bone' && layer.kind !== 'local-tooth-root') continue
+      const bundle = createRoiLocalMeshActor(layer)
+      if (!bundle?.actor) continue
+      renderer.addActor(bundle.actor as any)
+      roiLocalMeshActorsRef.current.push({ id: bundle.id, actor: bundle.actor })
+    }
+    lastDisplayedRoiLocalMeshRequestRef.current = result.requestId
+    console.info('[ROI Local Mesh] actors displayed', {
+      requestId: result.requestId,
+      actors: roiLocalMeshActorsRef.current.map((x) => x.id),
+    })
+    try {
+      const c = result.roi.centerWorld
+      const h = result.roi.halfSizeWorld
+      focusCameraOnBounds(renderer, [c[0] - h[0], c[0] + h[0], c[1] - h[1], c[1] + h[1], c[2] - h[2], c[2] + h[2]] as any)
+      console.info('[ROI Local Mesh] camera focused', { requestId: result.requestId, roiCenter: result.roi.centerWorld })
+    } catch { /* fail-soft */ }
+    scheduleRender('roi-local-mesh-display')
+  }, [toolbarMode, scheduleRender, clearRoiLocalMeshActors])
+
+  useEffect(() => {
+    if (toolbarMode !== 'mesh') {
+      clearRoiLocalMeshActors()
+      return
+    }
+    if (typeof window !== 'undefined') {
+      ;(window as any).debugRoiSubVolumeLastStats = () => lastRoiSubVolumeStatsRef.current ?? null
+    }
+    const run = () => { tryExtractRoiSubVolume(); reportRoiLocalMeshStatus(); tryDisplayRoiLocalMesh() }
+    run()
+    const unsub = subscribeClinicalState(run)
+    return () => unsub()
+  }, [toolbarMode, ready, tryExtractRoiSubVolume, tryDisplayRoiLocalMesh, reportRoiLocalMeshStatus, clearRoiLocalMeshActors])
+
+  // Clean up ROI local actors on unmount
+  useEffect(() => () => clearRoiLocalMeshActors(), [clearRoiLocalMeshActors])
 
   const updateQuality = (nextQuality: RenderQuality) => {
     const state = vtkRef.current
@@ -2444,6 +2668,10 @@ function VtkJsBoneWindowViewerInner({
   useEffect(() => {
     styleRef.current = style
   }, [style])
+
+  useEffect(() => {
+    viewModeRef.current = viewMode
+  }, [viewMode])
 
   useEffect(() => {
     qualityRef.current = quality
@@ -3839,6 +4067,21 @@ function VtkJsBoneWindowViewerInner({
         </button>
       </div>
 
+      {/* ── 右上浮动：生成局部牙根 Mesh（在神经管开关与右侧控制栏之间，避免遮挡）── */}
+      {toolbarMode === 'volume' && (
+        <button
+          type="button"
+          disabled={!ready || !roiActive}
+          onClick={handleGenerateRoiLocalMesh}
+          title={roiActive
+            ? '读取当前局部观察 ROI，在 3D骨面 中生成局部高质量 Mesh（局部牙根 + 透明骨窗 + 神经管）'
+            : '请先在内部观察 3D 进入「局部观察」并框选 ROI 后再生成（全颌骨观察下不可用）'}
+          className="absolute right-4 top-3 z-20 h-8 rounded-[10px] border border-violet-500/70 bg-violet-700/85 px-3 text-[13px] font-medium text-violet-50 shadow-lg backdrop-blur transition-colors hover:bg-violet-600/90 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          生成局部牙根 Mesh
+        </button>
+      )}
+
       <button
         type="button"
         aria-label="显示或隐藏控制面板"
@@ -3935,7 +4178,7 @@ function VtkJsBoneWindowViewerInner({
                   </div>
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {(Object.entries([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>)).map(([id, label]) => (
+                  {([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>).map(([id, label]) => (
                     <button type="button" key={id} disabled={!ready} onClick={() => updateFocusMode(id as FocusMode)} title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                   ))}
                 </div>
@@ -4027,7 +4270,7 @@ function VtkJsBoneWindowViewerInner({
                   </div>
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {(Object.entries([['high','高清体绘制'],['standard','平衡'],['screenshot','截图级'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
+                  {([['high','高清体绘制'],['standard','平衡'],['screenshot','截图级'],['fast','快速预览']] as Array<[RenderQuality, string]>).map(([id, label]) => (
                     <button type="button" key={id} disabled={!ready} onClick={() => updateQuality(id as RenderQuality)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === id ? 'bg-gray-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                   ))}
                 </div>
@@ -4086,7 +4329,7 @@ function VtkJsBoneWindowViewerInner({
                 </div>
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                {(Object.entries([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>)).map(([id, label]) => (
+                {([['none','无聚焦'],['nerve','神经管'],['custom','当前区域']] as Array<[FocusMode, string]>).map(([id, label]) => (
                   <button type="button" key={id} disabled={!ready} onClick={() => updateFocusMode(id as FocusMode)} title={id === 'custom' ? '基于 CPR 定位线或当前剖开位置生成沟通聚焦区域' : undefined} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${focusMode === id ? 'bg-violet-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                 ))}
               </div>
@@ -4178,7 +4421,7 @@ function VtkJsBoneWindowViewerInner({
                 </div>
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1">
-                {(Object.entries([['high','高清体绘制'],['standard','平衡'],['screenshot','截图级'],['fast','快速预览']] as Array<[RenderQuality, string]>)).map(([id, label]) => (
+                {([['high','高清体绘制'],['standard','平衡'],['screenshot','截图级'],['fast','快速预览']] as Array<[RenderQuality, string]>).map(([id, label]) => (
                   <button type="button" key={id} disabled={!ready} onClick={() => updateQuality(id as RenderQuality)} className={`rounded px-2 py-1.5 text-[11px] disabled:opacity-40 ${quality === id ? 'bg-gray-700 text-white' : 'bg-gray-900 text-gray-400'}`}>{label}</button>
                 ))}
               </div>

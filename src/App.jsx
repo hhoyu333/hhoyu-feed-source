@@ -7,6 +7,7 @@ import Trending from './components/Trending.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import MobileTabBar from './components/MobileTabBar.jsx'
 import RightSidebarDrawer from './components/RightSidebarDrawer.jsx'
+import ShareModal from './components/ShareModal.jsx'
 import { useAuth } from './context/AuthContext.jsx'
 import { useToast } from './context/ToastContext.jsx'
 import { useFeed } from './hooks/useFeed.js'
@@ -284,6 +285,7 @@ export default function App() {
   // ── Deep link /post/:id ──
   const [sharePost, setSharePost] = useState(null)
   const [sharePostLoading, setSharePostLoading] = useState(false)
+  const [autoShareWanted, setAutoShareWanted] = useState(false)
 
   const fetchPostById = useCallback(async (postId) => {
     setSharePostLoading(true)
@@ -302,6 +304,8 @@ export default function App() {
   useEffect(() => {
     const match = window.location.pathname.match(/^\/post\/(\d+)$/)
     if (match) {
+      // Deep link from desktop: /post/:id?action=share -> one-tap share CTA.
+      if (new URLSearchParams(window.location.search).get('action') === 'share') setAutoShareWanted(true)
       const timer = setTimeout(() => fetchPostById('p' + match[1]), 500)
       return () => clearTimeout(timer)
     }
@@ -381,6 +385,10 @@ export default function App() {
         }}
         invitedBy={invitedByUser}
       /></Suspense>}
+
+
+      {/* Desktop share guide popup (listens for hhoyu:show-share) */}
+      <ShareModal />
 
       {/* Main content */}
       <main className={`w-full min-h-screen border-r border-gray-200 dark:border-gray-800 ${isDicomWorkspace || isFullScreenPage ? 'max-w-[1380px]' : 'max-w-xl lg:max-w-2xl xl:max-w-3xl'}`}>
@@ -491,7 +499,7 @@ export default function App() {
 
       {/* Deep-linked share post */}
       {sharePost && <ErrorBoundary onReset={() => setSharePost(null)}><Suspense fallback={null}>
-        <PostDetailModal tweet={sharePost} onClose={() => { setSharePost(null); window.history.replaceState({}, '', '/') }}
+        <PostDetailModal tweet={sharePost} autoShare={autoShareWanted} onClose={() => { setSharePost(null); setAutoShareWanted(false); window.history.replaceState({}, '', '/') }}
           onLike={handleLike} onBookmark={handleBookmark} onRetweet={handleRetweet} apiCall={apiCall} /></Suspense></ErrorBoundary>}
       {sharePostLoading && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 backdrop-blur-sm">
         <div className="bg-white dark:bg-gray-800 rounded-2xl p-8 shadow-2xl flex flex-col items-center gap-3">

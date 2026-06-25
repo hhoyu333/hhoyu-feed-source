@@ -550,6 +550,10 @@ function renderHtml(title, ogMeta) {
   return html.replace('<!--OG_META-->', injected)
 }
 
+// ⚠ SHARE PIPELINE — DO NOT BREAK. Read .hoyu-skills/share-pipeline.md.
+// This route must match by PATH and ignore the query string, so /post/:id and
+// /post/:id?action=share both get injected OG. Keep og:url clean (no action),
+// og:image absolute https, and the <!--OG_META--> placeholder intact.
 // SSR for /post/:id — dynamic OG tags
 app.get(/^\/post\/(\d+)\/?$/, (req, res) => {
   const postId = parseInt(req.params[0])

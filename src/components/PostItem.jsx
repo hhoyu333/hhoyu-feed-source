@@ -349,14 +349,11 @@ function PostItem({ tweet, isOwner, onDelete, onLike, onComment, onBookmark, onR
                   </div>
                 </>
               ) : (
-                <video
-                  ref={videoRef}
-                  src={tweet.video}
-                  className="w-full max-h-96"
-                  controls
-                  preload="metadata"
-                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); openVideoFullscreen() }}
-                />
+                <div className="w-full aspect-video flex items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900">
+                  <div className="w-14 h-14 bg-white/90 rounded-full flex items-center justify-center shadow-lg group-hover/video:scale-110 transition-transform">
+                    <svg className="w-6 h-6 text-gray-800 ml-1" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                  </div>
+                </div>
               )}
             </div>
           )}

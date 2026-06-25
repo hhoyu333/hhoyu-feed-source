@@ -5,9 +5,11 @@ import { useAuth } from '../context/AuthContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { useQueryClient } from '@tanstack/react-query'
 import { formatTimeAgo, parseHashtags } from '../utils.js'
+import { shareHhoyuContent } from '../utils/share.js'
 
-function PostDetailModal({ tweet, onClose, onLike, onBookmark, onRetweet, apiCall }) {
+function PostDetailModal({ tweet, onClose, onLike, onBookmark, onRetweet, apiCall, autoShare }) {
   const [localTweet, setLocalTweet] = useState(tweet)
+  const [showShareCta, setShowShareCta] = useState(Boolean(autoShare))
   const [comments, setComments] = useState([])
   const [loading, setLoading] = useState(true)
   const [hasMore, setHasMore] = useState(false)
@@ -205,6 +207,25 @@ function PostDetailModal({ tweet, onClose, onLike, onBookmark, onRetweet, apiCal
 
         {/* Modal */}
         <div className="relative bg-white dark:bg-gray-900 w-full sm:max-w-lg sm:rounded-2xl shadow-2xl min-h-screen sm:min-h-0 sm:max-h-[90vh] flex flex-col animate-fadeIn z-10">
+          {showShareCta && (
+            <div className="flex items-center gap-2 bg-blue-600 px-4 py-2.5 text-sm text-white sm:rounded-t-2xl">
+              <span className="flex-1">一键分享这条内容到微信 / 朋友圈 / 小红书 / 抖音</span>
+              <button
+                onClick={async () => {
+                  try {
+                    const pid = String(localTweet.id).startsWith('p') ? String(localTweet.id).slice(1) : localTweet.id
+                    const url = window.location.origin + '/post/' + pid
+                    const title = `${localTweet.userName || ''} 在 HHOYU 的帖子`
+                    const text = localTweet.content?.slice(0, 200) ? `${localTweet.content.slice(0, 200).replace(/\n/g, ' ')} — 来自 HHOYU` : '在 HHOYU 分享了一个帖子'
+                    await shareHhoyuContent({ title, text, url })
+                  } catch (e) { if (e?.name !== 'AbortError') toast(e.message || '分享失败', 'error') }
+                  setShowShareCta(false)
+                }}
+                className="rounded-full bg-white px-3 py-1 text-xs font-bold text-blue-700 hover:bg-blue-50"
+              >立即分享</button>
+              <button onClick={() => setShowShareCta(false)} className="text-white/80 hover:text-white" aria-label="关闭">✕</button>
+            </div>
+          )}
           {/* Close button */}
           <div className="sticky top-0 bg-white dark:bg-gray-900 z-10 flex items-center px-3 py-2 border-b border-gray-100 dark:border-gray-700 sm:rounded-t-2xl">
             <button
