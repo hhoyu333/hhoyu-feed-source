@@ -4685,8 +4685,7 @@ function VtkJsBoneWindowViewerInner({
       {toolbarMode === 'mesh' && meshStatus === 'idle' && ready && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85">
           <div className="flex flex-col items-center gap-3">
-            <div className="w-8 h-8 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
-            <span className="text-sm text-violet-300">正在生成 3D 骨面…</span>
+            <span className="text-sm text-gray-400">暂无 3D 骨面，点击下方「生成3D骨面」按钮</span>
           </div>
         </div>
       )}
