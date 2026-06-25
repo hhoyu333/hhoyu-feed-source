@@ -67,14 +67,25 @@ module.exports = function coinsRoutes(app, broadcastToUser) {
   app.post('/api/coins/spend', authRequired, (req, res) => {
     const { itemId, price, name } = req.body
     if (!price || price <= 0) return res.status(400).json({ error: '无效价格' })
+    // Validate itemId against coin_shop_items to prevent client-side price manipulation
+    if (itemId) {
+      const item = db.prepare('SELECT * FROM coin_shop_items WHERE id = ? AND is_active = 1').get(itemId)
+      if (!item) return res.status(400).json({ error: '商品不存在' })
+      if (item.price !== price) return res.status(400).json({ error: '价格不匹配，请刷新后重试' })
+    }
     const result = updateUserCoins(req.user.id, -price, 'spend', name ? `购买: ${name}` : '消费')
     if (!result.success) return res.status(400).json(result)
     res.json(result)
   })
 
   // ── Recharge ──
+  // NOTE: Real payment gateway (Alipay/WeChat) not yet integrated.
+  // /api/recharge/complete was removed (2026-06-25) — it was a self-serve
+  // free-coin faucet with zero payment verification. Until a real payment
+  // callback with signature validation is implemented, recharge is disabled.
 
   app.post('/api/recharge/create', authRequired, (req, res) => {
+    // Record the intent for analytics, but do NOT allow completion.
     const { amount, coins, paymentMethod } = req.body
     if (!amount || !coins) return res.status(400).json({ error: '请提供金额和徽章数' })
     const orderNo = genOrderNo()
@@ -82,28 +93,7 @@ module.exports = function coinsRoutes(app, broadcastToUser) {
     db.prepare(
       'INSERT INTO recharge_orders (user_id, order_no, amount, coins, payment_method) VALUES (?, ?, ?, ?, ?)'
     ).run(req.user.id, orderNo, amount, coins, method)
-
-    // Generate a fake QR code (placeholder SVG encoded as data URI)
-    const qrSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect width="200" height="200" fill="#fff"/><text x="100" y="80" text-anchor="middle" font-size="14" fill="#333">${method === 'alipay' ? '支付宝' : '微信支付'}</text><text x="100" y="110" text-anchor="middle" font-size="20" font-weight="bold" fill="#333">¥${amount}</text><text x="100" y="140" text-anchor="middle" font-size="12" fill="#999">模拟支付二维码</text><text x="100" y="160" text-anchor="middle" font-size="10" fill="#aaa">订单: ${orderNo}</text></svg>`
-    const qrCodeUrl = 'data:image/svg+xml,' + encodeURIComponent(qrSvg)
-
-    res.json({ order_no: orderNo, amount, coins, payment_method: method, status: 'pending', qr_code: qrCodeUrl })
-  })
-
-  app.post('/api/recharge/complete', authRequired, (req, res) => {
-    const { orderNo } = req.body
-    if (!orderNo) return res.status(400).json({ error: '请提供订单号' })
-    const order = db.prepare('SELECT * FROM recharge_orders WHERE order_no = ?').get(orderNo)
-    if (!order) return res.status(404).json({ error: '订单不存在' })
-    if (order.user_id !== req.user.id) return res.status(403).json({ error: '无权操作此订单' })
-    if (order.status === 'paid') return res.status(400).json({ error: '订单已支付' })
-
-    // Mark paid
-    db.prepare("UPDATE recharge_orders SET status = 'paid', completed_at = datetime('now','localtime') WHERE order_no = ?").run(orderNo)
-
-    // Add coins
-    const coinResult = updateUserCoins(req.user.id, order.coins, 'earn', `充值 ${order.coins} 徽章 (¥${order.amount})`)
-    res.json({ success: true, order: { ...order, status: 'paid' }, balance: coinResult.balance })
+    res.json({ order_no: orderNo, message: '充值功能即将上线，敬请期待' })
   })
 
   app.get('/api/recharge/status', authRequired, (req, res) => {

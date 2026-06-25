@@ -21,7 +21,6 @@ const { user, apiCall } = useAuth()
   const [buying, setBuying] = useState(null)
   // Recharge state
   const [rechargeModal, setRechargeModal] = useState(null)
-  const [qrModal, setQrModal] = useState(null)
   // Gifting state
   const [giftModal, setGiftModal] = useState(false)
   const [giftSearch, setGiftSearch] = useState('')
@@ -123,38 +122,9 @@ const { user, apiCall } = useAuth()
   }
 
   // ── Recharge ──
-  const handleRecharge = (plan) => {
-    setRechargeModal(plan)
-  }
-
-  const doRecharge = async (method) => {
-    if (!rechargeModal) return
-    setRechargeModal(null)
-    try {
-      const res = await apiCall('/api/recharge/create', {
-        method: 'POST',
-        body: JSON.stringify({ amount: rechargeModal.price, coins: rechargeModal.coins, paymentMethod: method })
-      })
-      setQrModal({ ...res, method })
-    } catch (e) { toast(e.message, 'error') }
-  }
-
-  const handleSimulatePayment = async () => {
-    if (!qrModal) return
-    try {
-      const res = await apiCall('/api/recharge/complete', {
-        method: 'POST',
-        body: JSON.stringify({ orderNo: qrModal.order_no })
-      })
-      if (res.success) {
-        setQrModal(null)
-        toast(`充值成功！+${qrModal.coins} 徽章，当前余额 ${res.balance}`, 'success')
-        loadBalance(); loadTransactions()
-        onBalanceChange?.(res.balance)
-      } else {
-        toast(res.error || '充值失败', 'error')
-      }
-    } catch (e) { toast(e.message, 'error') }
+  // Disabled until real payment gateway (Alipay/WeChat) is integrated.
+  const handleRecharge = () => {
+    toast('充值功能即将上线，敬请期待', 'info')
   }
 
   const formatTime = (ts) => {
@@ -288,13 +258,9 @@ const { user, apiCall } = useAuth()
                   <div className="text-lg font-semibold text-gray-800">¥{plan.price}</div>
                   <div className="text-[11px] text-gray-400 mb-2">{plan.desc}</div>
                   <button
-                    onClick={() => handleRecharge(plan)}
-                    className={`w-full py-1.5 rounded-full text-xs font-bold transition-colors ${
-                      plan.popular
-                        ? 'bg-amber-500 hover:bg-amber-600 text-white'
-                        : 'bg-white border border-amber-300 text-amber-600 hover:bg-amber-50'
-                    }`}>
-                    立即充值
+                    onClick={handleRecharge}
+                    className={`w-full py-1.5 rounded-full text-xs font-bold transition-colors bg-gray-300 text-gray-500 cursor-not-allowed`}>
+                    敬请期待
                   </button>
                 </div>
               ))}
@@ -560,83 +526,6 @@ const { user, apiCall } = useAuth()
         </div>
       )}
 
-      {/* ── Recharge: Payment method modal ── */}
-      {rechargeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={() => setRechargeModal(null)}>
-          <div className="absolute inset-0 bg-black/40" />
-          <div className="relative bg-white dark:bg-gray-800 rounded-2xl w-[400px] max-w-[95vw] shadow-2xl animate-fadeIn">
-            <div className="p-5 text-center border-b border-gray-100">
-              <h2 className="text-lg font-bold">选择支付方式</h2>
-              <p className="text-sm text-gray-500 mt-1">
-                ¥{rechargeModal.price} → <span className="text-amber-500 font-bold">{rechargeModal.coins} 徽章</span>
-              </p>
-              <button onClick={() => setRechargeModal(null)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
-            </div>
-            <div className="p-6 space-y-3">
-              <button
-                onClick={() => doRecharge('alipay')}
-                className="w-full py-4 flex items-center justify-center gap-3 border border-gray-200 rounded-xl hover:bg-blue-50 hover:border-blue-300 transition-colors">
-                <span className="text-2xl">💙</span>
-                <span className="font-medium">支付宝支付</span>
-              </button>
-              <button
-                onClick={() => doRecharge('wechat')}
-                className="w-full py-4 flex items-center justify-center gap-3 border border-gray-200 rounded-xl hover:bg-green-50 hover:border-green-300 transition-colors">
-                <span className="text-2xl">💚</span>
-                <span className="font-medium">微信支付</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Recharge: QR code modal ── */}
-      {qrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" onClick={() => setQrModal(null)}>
-          <div className="absolute inset-0 bg-black/40" />
-          <div className="relative bg-white dark:bg-gray-800 rounded-2xl w-[380px] max-w-[95vw] shadow-2xl animate-fadeIn">
-            <div className="p-5 text-center border-b border-gray-100">
-              <h2 className="text-lg font-bold">扫码支付</h2>
-              <button onClick={() => setQrModal(null)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
-            </div>
-            <div className="p-6 text-center space-y-4">
-              <p className="text-sm text-gray-500">
-                请使用<span className="font-medium text-gray-700">{qrModal.method === 'alipay' ? '支付宝' : '微信'}</span>扫描下方二维码
-              </p>
-              <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-xl p-3 inline-block">
-                <img src={qrModal.qr_code} alt="支付二维码" className="w-48 h-48" />
-              </div>
-              <p className="text-xs text-gray-400">订单号: {qrModal.order_no}</p>
-              <p className="text-lg font-bold">¥{qrModal.amount}</p>
-              <div className="flex gap-2 justify-center pt-2">
-                <button
-                  onClick={handleSimulatePayment}
-                  className="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm rounded-full transition-colors">
-                  我已支付（模拟）
-                </button>
-                <button
-                  onClick={async () => {
-                    try {
-                      const res = await apiCall(`/api/recharge/status?orderNo=${qrModal.order_no}`)
-                      if (res.status === 'paid') {
-                        setQrModal(null)
-                        toast('已支付！徽章已到账', 'success')
-                        loadBalance(); loadTransactions()
-                        onBalanceChange?.(res.balance)
-                      } else {
-                        toast('订单等待支付中...', 'info')
-                      }
-                    } catch (e) { toast(e.message, 'error') }
-                  }}
-                  className="px-5 py-2 border border-gray-300 text-gray-600 font-medium text-sm rounded-full hover:bg-gray-50 transition-colors">
-                  查询状态
-                </button>
-              </div>
-              <p className="text-[11px] text-gray-400">支付成功后徽章将自动到账</p>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
