@@ -364,6 +364,34 @@ module.exports = function adminRoutes(app) {
         console.error('[Analytics] Traffic parse error:', e.message)
       }
 
+      // ── Recharge analytics ──
+      let rechargeSummary = { totalOrders: 0, paidOrders: 0, totalPotentialCoins: 0, totalActualCoins: 0, totalAmount: 0, recentOrders: [] }
+      try {
+        const allOrders = db.prepare(`
+          SELECT r.id, r.order_no, r.amount, r.coins, r.status, r.payment_method, r.created_at, r.completed_at,
+                 u.id as uid, u.username, u.display_name
+          FROM recharge_orders r
+          LEFT JOIN users u ON r.user_id = u.id
+          ORDER BY r.created_at DESC
+        `).all()
+        rechargeSummary.totalOrders = allOrders.length
+        rechargeSummary.paidOrders = allOrders.filter(o => o.status === 'paid').length
+        rechargeSummary.totalPotentialCoins = allOrders.reduce((s, o) => s + (o.coins || 0), 0)
+        rechargeSummary.totalActualCoins = allOrders.filter(o => o.status === 'paid').reduce((s, o) => s + (o.coins || 0), 0)
+        rechargeSummary.totalAmount = allOrders.filter(o => o.status === 'paid').reduce((s, o) => s + (o.amount || 0), 0)
+        rechargeSummary.recentOrders = allOrders.slice(0, 50).map(o => ({
+          id: o.id,
+          orderNo: o.order_no,
+          amount: o.amount,
+          coins: o.coins,
+          status: o.status,
+          method: o.payment_method,
+          createdAt: o.created_at,
+          completedAt: o.completed_at,
+          user: o.uid ? { id: o.uid, username: o.username, displayName: o.display_name } : null
+        }))
+      } catch { /* table may not exist */ }
+
       res.json({
         users: {
           total: usersTotal,
@@ -388,7 +416,8 @@ module.exports = function adminRoutes(app) {
           calls7d: { c: aiCalls7d, credits: aiCredits7d }
         },
         topPosts,
-        traffic
+        traffic,
+        recharge: rechargeSummary
       })
     } catch (err) {
       console.error('[Analytics] Unexpected error:', err)

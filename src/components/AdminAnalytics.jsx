@@ -94,7 +94,7 @@ export default function AdminAnalytics() {
 
   if (!data) return null
 
-  const { users, posts, engagement, imaging, ai, topPosts, traffic } = data
+  const { users, posts, engagement, imaging, ai, topPosts, traffic, recharge } = data
 
   return (
     <div className="p-4 space-y-6">
@@ -109,6 +109,57 @@ export default function AdminAnalytics() {
         <StatCard label="7日分享" value={engagement?.shares7d || 0} color="blue" icon="🔗" />
         <StatCard label="全部访客IP" value={traffic?.allTimeIPs || 0} color="indigo" icon="🌐" />
       </div>
+
+      {/* ── 充值审计 ── */}
+      {recharge && recharge.totalOrders > 0 && (
+        <div className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4">
+          <h3 className="text-sm font-bold text-red-700 dark:text-red-300 mb-1">💰 充值审计（⚠ 无真实支付网关）</h3>
+          <p className="text-xs text-red-500 dark:text-red-400 mb-3">
+            以下为历史充值记录（充值功能已于 2026-06-25 关闭）。已支付订单均为模拟支付，未产生真实收入。
+          </p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+            <StatCard label="充值订单总数" value={recharge.totalOrders} color="red" icon="📋" />
+            <StatCard label="已支付（模拟）" value={recharge.paidOrders} sub={`¥${recharge.totalAmount || 0}`} color="red" icon="⚠️" />
+            <StatCard label="已发放徽章" value={recharge.totalActualCoins} color="red" icon="🪙" />
+            <StatCard label="潜在徽章（含未支付）" value={recharge.totalPotentialCoins} color="amber" icon="📊" />
+          </div>
+          {/* Recent orders table */}
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-gray-500 border-b border-red-200 dark:border-red-800">
+                  <th className="py-1 pr-2">订单号</th>
+                  <th className="py-1 pr-2">用户</th>
+                  <th className="py-1 pr-2">金额</th>
+                  <th className="py-1 pr-2">徽章</th>
+                  <th className="py-1 pr-2">方式</th>
+                  <th className="py-1 pr-2">状态</th>
+                  <th className="py-1 pr-2">时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(recharge.recentOrders || []).map(o => (
+                  <tr key={o.id} className={`border-b border-red-100 dark:border-red-900/30 ${o.status === 'paid' ? 'bg-red-100/50 dark:bg-red-900/30' : ''}`}>
+                    <td className="py-1 pr-2 font-mono text-gray-500">{o.orderNo?.slice(-8)}</td>
+                    <td className="py-1 pr-2 text-gray-700 dark:text-gray-300">
+                      {o.user ? (o.user.displayName || o.user.username) : '未知'}
+                    </td>
+                    <td className="py-1 pr-2">¥{o.amount}</td>
+                    <td className="py-1 pr-2 font-bold">{o.coins}</td>
+                    <td className="py-1 pr-2">{o.method === 'alipay' ? '支付宝' : '微信'}</td>
+                    <td className="py-1 pr-2">
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${o.status === 'paid' ? 'bg-red-200 text-red-700 dark:bg-red-800 dark:text-red-200' : 'bg-gray-200 text-gray-600'}`}>
+                        {o.status === 'paid' ? '已支付' : o.status === 'pending' ? '待支付' : o.status}
+                      </span>
+                    </td>
+                    <td className="py-1 pr-2 text-gray-400 whitespace-nowrap">{o.createdAt?.slice(0, 16)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* ── 每日访问趋势 ── */}
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
