@@ -1,8 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { Component, useState, useEffect, useCallback, useRef } from 'react'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import LoginRequiredPage from './LoginRequiredPage.jsx'
-import { loadLocalStlAssets, removeLocalStlAsset } from '../services/dicom/localStlAssets.js'
+import '@kitware/vtk.js/Rendering/Profiles/Geometry'
+import { createStlThumbnail, loadLocalStlAssets, removeLocalStlAsset } from '../services/dicom/localStlAssets.js'
+import { loadLocalMeshAssetPayloadById } from '../services/dicom/localMeshAssets.ts'
+import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRenderWindow'
+import vtkSTLReader from '@kitware/vtk.js/IO/Geometry/STLReader'
+import { createMeshActor, createMeshActorFromNative } from '../imaging/mesh/vtk/VtkJsMeshActorFactory.ts'
 import { shareHhoyuContent, shareResultMessage } from '../utils/share.js'
 
 const STYLE_OPTIONS = ['真实风格', '动漫风格', '3D渲染', '水彩手绘', '赛博朋克', '复古胶片', '科普短片', '温馨感人']
@@ -41,10 +46,12 @@ function formatAssetBytes(value) {
 }
 
 function localAssetKindLabel(asset) {
-  if (asset?.type === 'mesh') return 'MESH'
-  if (asset?.fileType?.startsWith?.('video/')) return '视频'
-  if (asset?.type === 'screenshot') return '截图'
-  return 'STL'
+  const kind = inferAssetMediaType(asset)
+  if (kind === 'mesh') return 'MESH 包'
+  if (kind === 'stl') return 'STL 文件'
+  if (kind === 'video') return '视频'
+  if (kind === 'image' || asset?.type === 'screenshot') return '截图'
+  return '文件'
 }
 
 function appDataPath(appData, relativePath) {
@@ -54,12 +61,169 @@ function appDataPath(appData, relativePath) {
 
 function inferAssetMediaType(asset) {
   const fileType = String(asset?.fileType || '').toLowerCase()
+  const rawType = String(asset?.type || '').toLowerCase()
+  const title = String(asset?.title || '').toLowerCase()
   const fileName = String(asset?.fileName || asset?.relativePath || asset?.outputPath || '').toLowerCase()
-  if (asset?.type === 'mesh') return 'mesh'
-  if (fileType === 'model/stl' || fileName.endsWith('.stl') || asset?.type === 'stl') return 'stl'
+  if (rawType === 'mesh' || asset?.meshMetaPath || asset?.meshBinaryPath) return 'mesh'
+  if (
+    rawType === 'stl'
+    || fileType === 'model/stl'
+    || fileName.endsWith('.stl')
+    || title.includes('stl')
+    || Number(asset?.triangleCount || 0) > 0
+    || asset?.threshold !== undefined
+  ) return 'stl'
   if (fileType.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(fileName)) return 'video'
   if (fileType.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(fileName) || asset?.type === 'screenshot') return 'image'
   return 'file'
+}
+
+function normalizeLocalAssetForDisplay(asset) {
+  const kind = inferAssetMediaType(asset)
+  const isMesh = kind === 'mesh'
+  const isStl = kind === 'stl'
+  return {
+    ...asset,
+    displayKind: localAssetKindLabel(asset),
+    thumbnailUrl: asset.thumbnailUrl || (isMesh || isStl ? createStlThumbnail({
+      ...asset,
+      title: isMesh ? `${asset.title || 'CBCT Mesh'} · Mesh 包` : `${asset.title || 'CBCT STL'} · STL 文件`,
+    }) : ''),
+    fileName: asset.fileName || (isMesh ? 'HHOYU Mesh 包 + STL' : isStl ? 'STL 文件' : '本地素材'),
+  }
+}
+
+class LocalMeshPreviewBoundary extends Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+  componentDidCatch(error) {
+    console.error('[Local Mesh Preview] boundary caught:', error)
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="max-w-md rounded-2xl bg-white p-5 text-center shadow-2xl dark:bg-gray-950">
+            <h2 className="text-sm font-bold text-gray-900 dark:text-white">3D 素材预览失败</h2>
+            <p className="mt-2 text-xs text-gray-500">{this.state.error?.message || '当前素材无法预览'}</p>
+            <button onClick={this.props.onClose} className="mt-4 rounded-full bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700">关闭</button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+function LocalMeshPreviewModal({ asset, onClose, toast }) {
+  const containerRef = useRef(null)
+  const [status, setStatus] = useState('正在打开 3D 素材...')
+
+  useEffect(() => {
+    let disposed = false
+    let objectUrl = ''
+    let resizeObserver = null
+    const actors = []
+    const fsApi = window.electronAPI?.fs
+    const container = containerRef.current
+    if (!asset || !container || !fsApi?.readFileBuffer || !fsApi?.getAppDataPath) {
+      setStatus('本地 3D 预览不可用')
+      return
+    }
+
+    const genericRenderWindow = vtkGenericRenderWindow.newInstance({ background: [0, 0, 0] })
+    genericRenderWindow.setContainer(container)
+    genericRenderWindow.resize()
+    const renderer = genericRenderWindow.getRenderer()
+    const renderWindow = genericRenderWindow.getRenderWindow()
+    renderer.setBackground(0.015, 0.015, 0.015)
+
+    const addActor = result => {
+      if (!result?.actor) return
+      renderer.addActor(result.actor)
+      actors.push(result)
+    }
+
+    async function load() {
+      try {
+        const kind = inferAssetMediaType(asset)
+        if (kind === 'mesh') {
+          const payload = await loadLocalMeshAssetPayloadById(fsApi, asset.id)
+          if (!payload?.nativeResult?.bone?.pointsBuffer) throw new Error('Mesh 内部包缺少骨面数据')
+          addActor(createMeshActorFromNative(payload.nativeResult.bone.pointsBuffer, new Int32Array(payload.nativeResult.bone.polysBuffer), { preset: 'clinical', opacity: 0.92 }))
+          if (payload.nativeResult.metal?.pointsBuffer) {
+            const metal = createMeshActorFromNative(payload.nativeResult.metal.pointsBuffer, new Int32Array(payload.nativeResult.metal.polysBuffer), { color: [0.62, 0.69, 0.78], opacity: 1 })
+            metal.actor.getProperty().setSpecular?.(0.75)
+            addActor(metal)
+          }
+          for (const layer of payload.roiLocalLayers || []) {
+            addActor(createMeshActorFromNative(layer.pointsBuffer, new Int32Array(layer.polysBuffer), {
+              color: layer.color,
+              opacity: layer.opacity ?? (layer.kind === 'ghost-bone' ? 0.14 : 1),
+            }))
+          }
+        } else {
+          const appData = await fsApi.getAppDataPath()
+          const buffer = await fsApi.readFileBuffer(appDataPath(appData, asset.relativePath || asset.outputPath))
+          const reader = vtkSTLReader.newInstance()
+          reader.parseAsArrayBuffer(buffer)
+          const polyData = reader.getOutputData?.(0) || reader.getOutputData?.()
+          addActor(createMeshActor(polyData, { preset: 'clinical', opacity: 0.94 }))
+        }
+        if (disposed) return
+        renderer.resetCamera()
+        renderer.resetCameraClippingRange()
+        try { renderWindow.render() } catch (renderError) { console.warn('[Local Mesh Preview] render skipped:', renderError) }
+        setStatus(kind === 'mesh' ? 'Mesh 已打开：可旋转、缩放查看' : 'STL 已打开：可旋转、缩放查看')
+      } catch (error) {
+        console.error('[Local Mesh Preview] failed:', error)
+        if (!disposed) {
+          setStatus(error?.message || '3D 素材打开失败')
+          toast?.(error?.message || '3D 素材打开失败', 'error')
+        }
+      }
+    }
+
+    resizeObserver = new ResizeObserver(() => {
+      genericRenderWindow.resize()
+      try { renderWindow.render() } catch (renderError) { console.warn('[Local Mesh Preview] resize render skipped:', renderError) }
+    })
+    resizeObserver.observe(container)
+    load()
+
+    return () => {
+      disposed = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      resizeObserver?.disconnect()
+      for (const result of actors) {
+        try { renderer.removeActor(result.actor) } catch {}
+        try { result.actor?.delete?.() } catch {}
+        try { result.mapper?.delete?.() } catch {}
+      }
+      genericRenderWindow.delete()
+    }
+  }, [asset, toast])
+
+  if (!asset) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4" onClick={onClose}>
+      <div className="flex h-[86vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-gray-800 bg-black shadow-2xl" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between border-b border-gray-800 px-4 py-3">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-bold text-white">{asset.title || asset.fileName || '3D 素材'}</h2>
+            <p className="mt-0.5 text-xs text-gray-400">{localAssetKindLabel(asset)} · {status}</p>
+          </div>
+          <button onClick={onClose} className="rounded-full border border-gray-700 px-3 py-1.5 text-xs font-bold text-gray-100 hover:bg-gray-900">关闭</button>
+        </div>
+        <div ref={containerRef} className="min-h-0 flex-1" />
+      </div>
+    </div>
+  )
 }
 
 function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
@@ -73,6 +237,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
   const [sendingToChat, setSendingToChat] = useState(false)
   const [chatLoading, setChatLoading] = useState(false)
   const [previewAsset, setPreviewAsset] = useState(null)
+  const [preview3dAsset, setPreview3dAsset] = useState(null)
 
   const loadLocal = useCallback(async () => {
     if (!window.electronAPI?.fs) { setLoading(false); return }
@@ -83,7 +248,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
         loadLocalStlAssets(window.electronAPI.fs).catch(() => []),
       ])
       setPatients(caseDirs.filter(n => !n.startsWith('.')).map(n => ({ name: n })))
-      setAssets(stlAssets)
+      setAssets(stlAssets.map(normalizeLocalAssetForDisplay))
     } finally {
       setLoading(false)
     }
@@ -111,20 +276,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
   const openAsset = async (asset) => {
     const kind = inferAssetMediaType(asset)
     if (kind === 'mesh' || kind === 'stl') {
-      try {
-        sessionStorage.setItem('hhoyu:pending-local-mesh-asset', JSON.stringify({
-          id: asset.id,
-          assetId: asset.id,
-          type: asset.type,
-          title: asset.title,
-          relativePath: asset.relativePath || asset.outputPath,
-          outputPath: asset.outputPath || asset.relativePath,
-          fileName: asset.fileName,
-          fileType: asset.fileType,
-        }))
-      } catch {}
-      toast('正在打开医学影像 3D骨面，请确认已加载对应 DICOM 序列。', 'info')
-      onOpenDicom?.()
+      setPreview3dAsset(asset)
       return
     }
     if (kind === 'image' || kind === 'video') {
@@ -245,10 +397,18 @@ function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
                     <h3 className="font-bold text-sm text-gray-900 dark:text-white truncate">{asset.title}</h3>
                     <p className="mt-1 text-xs text-gray-500 truncate">{asset.fileName || (asset.type === 'mesh' ? 'Mesh 素材' : 'STL 文件')}</p>
                   </div>
-                  <span className="rounded-full bg-cyan-100 px-2 py-0.5 text-[10px] font-bold text-cyan-700">{localAssetKindLabel(asset)}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    inferAssetMediaType(asset) === 'mesh'
+                      ? 'bg-teal-100 text-teal-700'
+                      : inferAssetMediaType(asset) === 'stl'
+                        ? 'bg-cyan-100 text-cyan-700'
+                        : 'bg-gray-100 text-gray-600'
+                  }`}>{asset.displayKind || localAssetKindLabel(asset)}</span>
                 </div>
                 <p className="mt-2 text-xs text-gray-400">
-                  {formatAssetBytes(asset.fileSizeBytes)} · {Number(asset.triangleCount || 0).toLocaleString()} 面
+                  {formatAssetBytes(asset.fileSizeBytes)}
+                  {(inferAssetMediaType(asset) === 'mesh' || inferAssetMediaType(asset) === 'stl') ? ` · ${Number(asset.triangleCount || 0).toLocaleString()} 面` : ''}
+                  {inferAssetMediaType(asset) === 'mesh' ? ' · 含可恢复 Mesh 数据' : inferAssetMediaType(asset) === 'stl' ? ' · 标准 STL' : ''}
                 </p>
                 <div className="mt-3 flex justify-end gap-1">
                   <button onClick={() => shareAsset(asset)} className="h-8 px-2 rounded-full text-xs text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30">分享</button>
@@ -283,6 +443,15 @@ function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
             )}
           </div>
         </div>
+      )}
+      {preview3dAsset && (
+        <LocalMeshPreviewBoundary onClose={() => setPreview3dAsset(null)}>
+          <LocalMeshPreviewModal
+            asset={preview3dAsset}
+            toast={toast}
+            onClose={() => setPreview3dAsset(null)}
+          />
+        </LocalMeshPreviewBoundary>
       )}
       {sendingAsset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setSendingAsset(null)}>
@@ -877,14 +1046,6 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
               </div>
             </div>
           )}
-          {previewImage && (
-            <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setPreviewImage(null)}>
-              <div className="relative max-w-5xl w-full max-h-[90vh]" onClick={e => e.stopPropagation()}>
-                <button onClick={() => setPreviewImage(null)} className="absolute -top-10 right-0 text-white hover:text-gray-300 text-sm font-bold z-10">✕ 关闭</button>
-                <img src={previewImage.src} alt={previewImage.title || '图片素材'} className="mx-auto max-h-[85vh] rounded-lg object-contain" />
-              </div>
-            </div>
-          )}
         </>) : (<>
           <div className="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
             <div className="mb-3 flex items-center justify-between gap-3">
@@ -945,6 +1106,15 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
           <LocalCaseLibrary apiCall={apiCall} toast={toast} confirm={confirm} onOpenDicom={onOpenDicom} />
         </>)}
       </>)}
+
+      {previewImage && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setPreviewImage(null)}>
+          <div className="relative max-w-5xl w-full max-h-[90vh]" onClick={e => e.stopPropagation()}>
+            <button onClick={() => setPreviewImage(null)} className="absolute -top-10 right-0 text-white hover:text-gray-300 text-sm font-bold z-10">✕ 关闭</button>
+            <img src={previewImage.src} alt={previewImage.title || '图片素材'} className="mx-auto max-h-[85vh] rounded-lg object-contain" />
+          </div>
+        </div>
+      )}
 
       {/* ════════════════ TAB: 医学影像 ════════════════ */}
       {tab === 'dicom' && (

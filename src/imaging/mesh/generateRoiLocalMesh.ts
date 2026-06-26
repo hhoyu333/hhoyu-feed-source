@@ -14,6 +14,7 @@ import type { RoiLocalMeshRequest, RoiLocalMeshResult, RoiLocalMeshLayer } from 
 import { putRoiLocalMeshPolyData } from './roiLocalMeshPolyDataCache'
 
 const ROI_LOCAL_MESH_SCALARS = 'ROI_LOCAL_MESH_SCALARS'
+const MAX_SMOOTH_POINTS = 180_000
 
 export interface GenerateRoiLocalMeshInput {
   request: RoiLocalMeshRequest
@@ -31,7 +32,7 @@ function resolveRoiLocalMeshParams(request: RoiLocalMeshRequest): {
 } {
   const q = request.quality
   const defaultBone = q === 'fast' ? 650 : q === 'clinical' ? 450 : 550
-  const smoothingIterations = q === 'fast' ? 8 : q === 'clinical' ? 24 : 16
+  const smoothingIterations = q === 'fast' ? 0 : q === 'clinical' ? 24 : 16
   const boneThreshold = request.threshold ?? defaultBone
   // toothThreshold is always >= boneThreshold (enhanced/denser layer).
   const toothThreshold = boneThreshold + 250
@@ -76,6 +77,10 @@ function runMarchingCubes(imageData: any, threshold: number, warnings: string[])
 function smoothPolyData(polyData: any, iterations: number, warnings: string[]): any {
   const points = polyData?.getPoints?.()?.getNumberOfPoints?.() ?? 0
   if (points === 0) return polyData
+  if (iterations <= 0 || points > MAX_SMOOTH_POINTS) {
+    if (points > MAX_SMOOTH_POINTS) warnings.push(`Smoothing skipped for ${points} points`)
+    return polyData
+  }
   try {
     const smoother = vtkWindowedSincPolyDataFilter.newInstance({
       numberOfIterations: iterations,

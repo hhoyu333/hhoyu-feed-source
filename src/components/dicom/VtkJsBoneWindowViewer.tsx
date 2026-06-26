@@ -66,7 +66,7 @@ import {
 import { defaultOverlay, drawMedicalOverlay } from '../../imaging/screenshot/medical-overlay'
 import { Interactive3DErrorBoundary } from './Interactive3DErrorBoundary'
 import { mountOrchestrator, unmountOrchestrator } from '../../imaging/state/clinical-orchestrator'
-import { updateClinicalState, getClinicalState, setRoiLocalMeshQueued, setRoiLocalMeshRunning, setRoiLocalMeshReady, setRoiLocalMeshFailed, subscribeClinicalState } from '../../imaging/state/clinicalState'
+import { updateClinicalState, getClinicalState, setRoiLocalMeshQueued, setRoiLocalMeshRunning, setRoiLocalMeshReady, setRoiLocalMeshFailed, clearRoiLocalMesh, subscribeClinicalState } from '../../imaging/state/clinicalState'
 import { createRoiLocalMeshRequest } from '../../imaging/mesh/roi-local-mesh'
 import { extractRoiSubVolume } from '../../imaging/mesh/roiSubVolume'
 import { generateRoiLocalMesh } from '../../imaging/mesh/generateRoiLocalMesh'
@@ -2380,7 +2380,7 @@ function VtkJsBoneWindowViewerInner({
     const request = createRoiLocalMeshRequest({
       roi,
       source: 'volumeClipping',
-      quality: 'balanced',
+      quality: 'fast',
       includeNerve: true,
       includeGhostBone: true,
       toothEnhance: true,
@@ -2408,6 +2408,19 @@ function VtkJsBoneWindowViewerInner({
   // No mesh generation, no vtk.js, no MeshLifecycle here — sub-volume stats only.
   const lastExtractedRoiRequestRef = useRef<string | null>(null)
   const lastRoiSubVolumeStatsRef = useRef<any>(null)
+  const roiLocalMeshInFlightRef = useRef<string | null>(null)
+  const roiLocalMeshRetryTimerRef = useRef<number | null>(null)
+  const roiLocalMeshWatchdogRef = useRef<number | null>(null)
+  const clearRoiLocalMeshTimers = useCallback(() => {
+    if (roiLocalMeshRetryTimerRef.current !== null) {
+      window.clearTimeout(roiLocalMeshRetryTimerRef.current)
+      roiLocalMeshRetryTimerRef.current = null
+    }
+    if (roiLocalMeshWatchdogRef.current !== null) {
+      window.clearTimeout(roiLocalMeshWatchdogRef.current)
+      roiLocalMeshWatchdogRef.current = null
+    }
+  }, [])
   const tryExtractRoiSubVolume = useCallback(() => {
     if (toolbarMode !== 'mesh') return
     const lm = getClinicalState().localMesh
@@ -2419,75 +2432,99 @@ function VtkJsBoneWindowViewerInner({
     if (lm.status !== 'running') return
     const req = lm.currentRequest
     if (lastExtractedRoiRequestRef.current === req.requestId) return
+    if (roiLocalMeshInFlightRef.current === req.requestId) return
     const imagingVolume = vtkRef.current?.imagingVolume
     const scalarData = imagingVolume?.scalarData
     const geometry = imagingVolume?.geometry
     if (!scalarData || !geometry) {
       console.debug('[ROI Local Mesh] waiting for mesh volume')
+      if (roiLocalMeshRetryTimerRef.current === null) {
+        roiLocalMeshRetryTimerRef.current = window.setTimeout(() => {
+          roiLocalMeshRetryTimerRef.current = null
+          tryExtractRoiSubVolume()
+        }, 250)
+      }
       return
     }
     lastExtractedRoiRequestRef.current = req.requestId
+    roiLocalMeshInFlightRef.current = req.requestId
     setMeshStatusText('正在生成局部牙根 Mesh…')
-    try {
-      const sub = extractRoiSubVolume({
-        roi: req.roi,
-        scalarData,
-        dimensions: geometry.dimensions,
-        spacing: geometry.spacing,
-        origin: geometry.origin,
-        direction: geometry.direction,
-        quality: req.quality,
-      })
-      lastRoiSubVolumeStatsRef.current = {
-        requestId: req.requestId,
-        dims: sub.dims,
-        voxelCount: sub.stats.voxelCount,
-        min: sub.stats.min,
-        max: sub.stats.max,
-        mean: sub.stats.mean,
-        durationMs: sub.stats.durationMs,
-        warnings: sub.warnings,
-      }
-      console.info('[ROI Local Mesh] sub-volume extracted', {
-        requestId: req.requestId,
-        dims: sub.dims,
-        spacing: sub.spacing,
-        voxelCount: sub.stats.voxelCount,
-        min: sub.stats.min,
-        max: sub.stats.max,
-        mean: sub.stats.mean,
-        durationMs: sub.stats.durationMs,
-        originalAabbDims: sub.stats.originalAabbDims,
-        sampledEvery: sub.stats.sampledEvery,
-        warnings: sub.warnings,
-      })
-      // Phase 5: generate local mesh layers (vtk.js marching cubes) → mark ready.
-      const result = generateRoiLocalMesh({ request: req, subVolume: sub })
-      console.info('[ROI Local Mesh] result generated', {
-        requestId: result.requestId,
-        layerKinds: result.layers.map((l) => l.kind),
-        triangleCount: result.stats.triangleCount,
-        durationMs: result.stats.durationMs,
-        warnings: result.warnings,
-      })
-      setRoiLocalMeshReady(result)
-      console.info('[ROI Local Mesh] lightweight result ready', {
-        requestId: result.requestId,
-        jsonSafe: true,
-        layers: result.layers.map((l) => ({ id: l.id, kind: l.kind, polyDataRefId: l.polyDataRefId, pointCount: l.pointCount, cellCount: l.cellCount })),
-      })
-    } catch (err) {
+    if (roiLocalMeshWatchdogRef.current !== null) window.clearTimeout(roiLocalMeshWatchdogRef.current)
+    roiLocalMeshWatchdogRef.current = window.setTimeout(() => {
+      if (roiLocalMeshInFlightRef.current !== req.requestId) return
+      roiLocalMeshInFlightRef.current = null
       lastExtractedRoiRequestRef.current = null
-      const message = err instanceof Error ? err.message : String(err)
-      console.error('[ROI Local Mesh] generation failed', err)
-      setRoiLocalMeshFailed(message, req)
-    }
+      setRoiLocalMeshFailed('局部 ROI Mesh 生成超时，请缩小 ROI 后重试。', req)
+      setMeshStatusText('局部 ROI Mesh 生成超时，请缩小 ROI 后重试。')
+    }, 30000)
+    window.setTimeout(() => {
+      try {
+        const sub = extractRoiSubVolume({
+          roi: req.roi,
+          scalarData,
+          dimensions: geometry.dimensions,
+          spacing: geometry.spacing,
+          origin: geometry.origin,
+          direction: geometry.direction,
+          quality: req.quality,
+        })
+        lastRoiSubVolumeStatsRef.current = {
+          requestId: req.requestId,
+          dims: sub.dims,
+          voxelCount: sub.stats.voxelCount,
+          min: sub.stats.min,
+          max: sub.stats.max,
+          mean: sub.stats.mean,
+          durationMs: sub.stats.durationMs,
+          warnings: sub.warnings,
+        }
+        console.info('[ROI Local Mesh] sub-volume extracted', {
+          requestId: req.requestId,
+          dims: sub.dims,
+          spacing: sub.spacing,
+          voxelCount: sub.stats.voxelCount,
+          min: sub.stats.min,
+          max: sub.stats.max,
+          mean: sub.stats.mean,
+          durationMs: sub.stats.durationMs,
+          originalAabbDims: sub.stats.originalAabbDims,
+          sampledEvery: sub.stats.sampledEvery,
+          warnings: sub.warnings,
+        })
+        // Phase 5: generate local mesh layers (vtk.js marching cubes) → mark ready.
+        const result = generateRoiLocalMesh({ request: req, subVolume: sub })
+        console.info('[ROI Local Mesh] result generated', {
+          requestId: result.requestId,
+          layerKinds: result.layers.map((l) => l.kind),
+          triangleCount: result.stats.triangleCount,
+          durationMs: result.stats.durationMs,
+          warnings: result.warnings,
+        })
+        setRoiLocalMeshReady(result)
+        console.info('[ROI Local Mesh] lightweight result ready', {
+          requestId: result.requestId,
+          jsonSafe: true,
+          layers: result.layers.map((l) => ({ id: l.id, kind: l.kind, polyDataRefId: l.polyDataRefId, pointCount: l.pointCount, cellCount: l.cellCount })),
+        })
+      } catch (err) {
+        lastExtractedRoiRequestRef.current = null
+        const message = err instanceof Error ? err.message : String(err)
+        console.error('[ROI Local Mesh] generation failed', err)
+        setRoiLocalMeshFailed(message, req)
+      } finally {
+        roiLocalMeshInFlightRef.current = null
+        if (roiLocalMeshWatchdogRef.current !== null) {
+          window.clearTimeout(roiLocalMeshWatchdogRef.current)
+          roiLocalMeshWatchdogRef.current = null
+        }
+      }
+    }, 16)
   }, [toolbarMode])
 
   // ── ROI Local Mesh · Phase 6: display result layers as actors in mesh3d ──
   // Viewer-local actor management (NOT MeshLifecycleManager) to avoid any global
   // pollution. Only ever touches the actors it created; never removeAllActors.
-  const roiLocalMeshActorsRef = useRef<Array<{ id: string; actor: any; mapper: any; polyDataRefId?: string }>>([])
+  const roiLocalMeshActorsRef = useRef<Array<{ id: string; kind?: string; actor: any; mapper: any; polyData?: any; polyDataRefId?: string; color?: number[]; opacity?: number }>>([])
   const lastDisplayedRoiLocalMeshRequestRef = useRef<string | null>(null)
   const lastRoiMeshUiStatusRef = useRef<string | null>(null)
 
@@ -2526,6 +2563,12 @@ function VtkJsBoneWindowViewerInner({
         const lmgr = meshLifecycleRef.current
         ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lmgr.showMesh(id))
       } catch { /* ignore */ }
+      const state = vtkRef.current
+      if (toolbarMode === 'mesh' && state?.volumeActor) {
+        const hasGlobalMesh = meshLifecycleRef.current.getActive().some((m: any) => ['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].includes(m.id))
+        state.volumeActor.setVisibility(!hasGlobalMesh)
+        state.ghostActor?.setVisibility(!hasGlobalMesh && ghostBoneEnabled)
+      }
       scheduleRender('roi-local-mesh-restore')
       return
     }
@@ -2546,20 +2589,33 @@ function VtkJsBoneWindowViewerInner({
     } catch { /* ignore */ }
     for (const layer of result.layers) {
       if (layer.kind !== 'ghost-bone' && layer.kind !== 'local-tooth-root') continue
+      const polyData = layer.polyDataRefId ? getRoiLocalMeshPolyData(layer.polyDataRefId) : layer.polyData
       const bundle = createRoiLocalMeshActor(layer)
       if (!bundle?.actor) continue
       renderer.addActor(bundle.actor as any)
-      roiLocalMeshActorsRef.current.push({ id: bundle.id, actor: bundle.actor, mapper: bundle.mapper, polyDataRefId: bundle.polyDataRefId })
+      roiLocalMeshActorsRef.current.push({
+        id: bundle.id,
+        kind: layer.kind,
+        actor: bundle.actor,
+        mapper: bundle.mapper,
+        polyData,
+        polyDataRefId: bundle.polyDataRefId,
+        color: layer.color,
+        opacity: layer.opacity,
+      })
     }
     currentRoiLocalMeshLayersRef.current = result.layers
       .filter((layer: any) => layer.kind === 'ghost-bone' || layer.kind === 'local-tooth-root')
       .map((layer: any) => {
         const polyData = layer.polyDataRefId ? getRoiLocalMeshPolyData(layer.polyDataRefId) : layer.polyData
         const nativeLayer = polyDataToNativeMeshLayer(polyData)
-        return nativeLayer ? { ...nativeLayer, kind: layer.kind, color: layer.color, opacity: layer.opacity } : null
+        return nativeLayer ? { ...nativeLayer, id: layer.id, kind: layer.kind, color: layer.color, opacity: layer.opacity } : null
       })
       .filter(Boolean)
     lastDisplayedRoiLocalMeshRequestRef.current = result.requestId
+    const state = vtkRef.current
+    state?.volumeActor?.setVisibility?.(false)
+    state?.ghostActor?.setVisibility?.(false)
     console.info('[ROI Local Mesh] actors displayed from polyData cache', {
       requestId: result.requestId,
       actors: roiLocalMeshActorsRef.current.map((x) => x.id),
@@ -2571,7 +2627,7 @@ function VtkJsBoneWindowViewerInner({
       console.info('[ROI Local Mesh] camera focused', { requestId: result.requestId, roiCenter: result.roi.centerWorld })
     } catch { /* fail-soft */ }
     scheduleRender('roi-local-mesh-display')
-  }, [toolbarMode, scheduleRender, clearRoiLocalMeshActors])
+  }, [toolbarMode, scheduleRender, clearRoiLocalMeshActors, ghostBoneEnabled])
 
   useEffect(() => {
     if (toolbarMode !== 'mesh') {
@@ -2587,8 +2643,12 @@ function VtkJsBoneWindowViewerInner({
     return () => unsub()
   }, [toolbarMode, ready, tryExtractRoiSubVolume, tryDisplayRoiLocalMesh, reportRoiLocalMeshStatus, clearRoiLocalMeshActors])
 
-  // Clean up ROI local actors + polyData cache on unmount
-  useEffect(() => () => { clearRoiLocalMeshActors(); clearRoiLocalMeshPolyDataCache() }, [clearRoiLocalMeshActors])
+  // Clean up ROI local actors + timers + polyData cache on unmount
+  useEffect(() => () => {
+    clearRoiLocalMeshTimers()
+    clearRoiLocalMeshActors()
+    clearRoiLocalMeshPolyDataCache()
+  }, [clearRoiLocalMeshActors, clearRoiLocalMeshTimers])
 
   useEffect(() => {
     const sync = () => setRoiLocalMeshUiState(getClinicalState().localMesh ?? { status: 'idle' })
@@ -2613,6 +2673,34 @@ function VtkJsBoneWindowViewerInner({
       const layer = polyDataToNativeMeshLayer(polyData)
       if (layer) fromActors[name] = layer
     }
+    let roiLocalLayers = currentRoiLocalMeshLayersRef.current
+    if (!roiLocalLayers.length && roiLocalMeshActorsRef.current.length) {
+      roiLocalLayers = roiLocalMeshActorsRef.current
+        .map((item) => {
+          const polyData = item.polyData ?? item.mapper?.getInputData?.()
+          const nativeLayer = polyDataToNativeMeshLayer(polyData)
+          return nativeLayer ? {
+            ...nativeLayer,
+            id: item.id,
+            kind: item.kind,
+            color: item.color,
+            opacity: item.opacity,
+          } : null
+        })
+        .filter(Boolean)
+      currentRoiLocalMeshLayersRef.current = roiLocalLayers
+    }
+    if (!fromActors.bone && roiLocalLayers.length) {
+      const localBone = roiLocalLayers.find((layer: any) => layer.kind === 'ghost-bone') || roiLocalLayers[0]
+      if (localBone?.pointsBuffer && localBone?.polysBuffer) {
+        fromActors.bone = localBone
+        fromActors.metrics = {
+          ...(fromActors.metrics ?? {}),
+          roiLocalOnly: true,
+          roiLocalBoneLayerId: localBone.id ?? null,
+        }
+      }
+    }
     return fromActors.bone ? fromActors : null
   }, [])
 
@@ -2624,22 +2712,27 @@ function VtkJsBoneWindowViewerInner({
     }
     const nativeResult = collectCurrentNativeMesh()
     if (!nativeResult?.bone) {
+      setMeshStatusText('当前没有可保存的局部牙根 Mesh。')
       onStatusChange?.('当前没有可保存的 3D骨面 Mesh。')
       return
     }
     setMeshStatusText('正在保存 Mesh 到本地素材库…')
     try {
       const seriesId = series?.id || vtkRef.current?.imagingVolume?.seriesInstanceUid || vtkRef.current?.imagingVolume?.id || 'unknown'
+      const roiLocalBoneLayerId = nativeResult.metrics?.roiLocalBoneLayerId
+      const roiLocalLayers = nativeResult.metrics?.roiLocalOnly
+        ? currentRoiLocalMeshLayersRef.current.filter((layer: any) => (layer.id ?? null) !== roiLocalBoneLayerId)
+        : currentRoiLocalMeshLayersRef.current
       const asset = await saveLocalMeshAsset(fsApi, {
         seriesId,
         nativeResult,
-        roiLocalLayers: currentRoiLocalMeshLayersRef.current,
-        title: `${series?.label || 'CBCT'} 3D骨面 Mesh`,
+        roiLocalLayers,
+        title: `${series?.label || 'CBCT'} ${nativeResult.metrics?.roiLocalOnly ? '局部牙根 Mesh' : '3D骨面 Mesh'}`,
         caseLabel: series?.label || '',
       })
       setMeshStatus('ready')
       setMeshStatusText(`已保存到素材库：${asset.title}`)
-      onStatusChange?.('3D骨面 Mesh 已保存到本地素材库。')
+      onStatusChange?.(`${nativeResult.metrics?.roiLocalOnly ? '局部牙根' : '3D骨面'} Mesh 已保存到本地素材库。`)
     } catch (err) {
       console.error('[Mesh Asset] save failed:', err)
       setMeshStatus('error')
@@ -4221,6 +4314,43 @@ function VtkJsBoneWindowViewerInner({
   const roiLocalMeshStatus = roiLocalMeshUiState?.status ?? 'idle'
   const roiLocalMeshBusy = toolbarMode === 'mesh' && (roiLocalMeshStatus === 'queued' || roiLocalMeshStatus === 'running')
   const roiLocalMeshActive = roiLocalMeshBusy || (toolbarMode === 'mesh' && roiLocalMeshStatus === 'ready' && Boolean(roiLocalMeshUiState?.result))
+  const roiLocalMeshReady = toolbarMode === 'mesh' && roiLocalMeshStatus === 'ready' && Boolean(roiLocalMeshUiState?.result)
+  const cancelRoiLocalMesh = useCallback(() => {
+    roiLocalMeshInFlightRef.current = null
+    lastExtractedRoiRequestRef.current = null
+    clearRoiLocalMeshTimers()
+    clearRoiLocalMesh()
+    setMeshStatusText('已取消局部牙根 Mesh 生成。')
+    onStatusChange?.('已取消局部牙根 Mesh 生成。')
+  }, [clearRoiLocalMeshTimers, onStatusChange])
+  const toggleVisibleMeshInScene = useCallback(() => {
+    if (roiLocalMeshReady && roiLocalMeshActorsRef.current.length) {
+      const state = vtkRef.current
+      const wasVisible = roiLocalMeshActorsRef.current.some((item) => item.actor?.getVisibility?.() !== false)
+      roiLocalMeshActorsRef.current.forEach((item) => item.actor?.setVisibility?.(!wasVisible))
+      state?.volumeActor?.setVisibility?.(wasVisible)
+      state?.ghostActor?.setVisibility?.(wasVisible && ghostBoneEnabled)
+      scheduleRender('roi-local-mesh-toggle-vis')
+      return
+    }
+    toggleMeshVisibility()
+  }, [ghostBoneEnabled, roiLocalMeshReady, scheduleRender, toggleMeshVisibility])
+  const removeVisibleMeshInScene = useCallback(() => {
+    if (roiLocalMeshReady && roiLocalMeshActorsRef.current.length) {
+      clearRoiLocalMeshActors()
+      clearRoiLocalMesh()
+      currentRoiLocalMeshLayersRef.current = []
+      const state = vtkRef.current
+      const hasGlobalMesh = meshLifecycleRef.current.getActive().some((m: any) => ['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].includes(m.id))
+      state?.volumeActor?.setVisibility?.(!hasGlobalMesh)
+      state?.ghostActor?.setVisibility?.(!hasGlobalMesh && ghostBoneEnabled)
+      setMeshStatusText('已删除局部牙根 Mesh。')
+      onStatusChange?.('已删除局部牙根 Mesh。')
+      scheduleRender('roi-local-mesh-remove')
+      return
+    }
+    removeCurrentMesh()
+  }, [clearRoiLocalMeshActors, ghostBoneEnabled, onStatusChange, removeCurrentMesh, roiLocalMeshReady, scheduleRender])
 
   if (compact) {
     return (
@@ -4839,6 +4969,13 @@ function VtkJsBoneWindowViewerInner({
             <span className="max-w-[280px] text-center text-[11px] leading-snug text-gray-500">
               将只处理当前局部观察 ROI，不会触发全颌 3D骨面生成。
             </span>
+            <button
+              type="button"
+              onClick={cancelRoiLocalMesh}
+              className="rounded-lg border border-gray-600 bg-gray-900/80 px-3 py-1.5 text-xs text-gray-200 transition hover:border-gray-400 hover:bg-gray-800"
+            >
+              取消
+            </button>
           </div>
         </div>
       )}
@@ -4925,7 +5062,7 @@ function VtkJsBoneWindowViewerInner({
         </div>
       )}
       {/* ── Auto-generated mesh status (toolbarMode: no manual button, keep status/controls) ── */}
-      {ready && toolbarMode && meshStatus !== 'idle' && (
+      {ready && toolbarMode && (meshStatus !== 'idle' || roiLocalMeshReady) && (
         <div className="absolute bottom-4 right-4 z-10 flex flex-col items-end gap-1.5">
           {meshStatus === 'generating' && (
             <div className="flex flex-col items-end gap-1 min-w-[220px]">
@@ -4939,15 +5076,15 @@ function VtkJsBoneWindowViewerInner({
           {meshStatus === 'error' && (
             <span className="text-[11px] text-red-400 max-w-[260px] text-right leading-snug">{meshStatusText || '生成失败，请重试'}</span>
           )}
-          {meshStatus === 'ready' && (
+          {(meshStatus === 'ready' || roiLocalMeshReady) && (
             <div className="flex flex-col items-end gap-1">
-              <span className="text-[11px] text-emerald-400">{meshStatusText || '3D骨面已生成'}</span>
+              <span className="text-[11px] text-emerald-400">{meshStatusText || (roiLocalMeshReady ? '局部牙根 Mesh 已生成' : '3D骨面已生成')}</span>
               <div className="flex gap-1">
                 <button type="button" onClick={saveCurrentMeshToLibrary}
                   className="rounded bg-teal-600/85 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-teal-500">保存 Mesh</button>
-                <button type="button" onClick={toggleMeshVisibility}
+                <button type="button" onClick={toggleVisibleMeshInScene}
                   className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">显示/隐藏</button>
-                <button type="button" onClick={removeCurrentMesh}
+                <button type="button" onClick={removeVisibleMeshInScene}
                   className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">删除</button>
               </div>
             </div>

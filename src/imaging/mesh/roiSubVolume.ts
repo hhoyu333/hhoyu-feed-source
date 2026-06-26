@@ -39,7 +39,7 @@ export interface RoiSubVolume {
 }
 
 const QUALITY_LIMIT: Record<RoiLocalMeshQuality, number> = {
-  fast: 128,
+  fast: 96,
   balanced: 192,
   clinical: 256,
 }
