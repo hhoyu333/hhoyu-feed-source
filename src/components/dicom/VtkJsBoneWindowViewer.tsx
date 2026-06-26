@@ -511,6 +511,20 @@ function getScalarStats(scalarData: ArrayLike<number>): ScalarStats | null {
 // component remounts within a session, so switching 全景/植入 ↔ 内部观察3D ↔ 3D骨面
 // for the same patient reuses the extracted mesh instead of regenerating it. ──
 const meshExtractionCache = new Map<string, any>()
+// Bound the in-memory layered-mesh cache so opening many patients in one session
+// does not grow RAM without limit (audit M1). LRU-ish: re-set moves a series to the
+// newest slot, so the currently-displayed patient is never the one evicted (pinned).
+// Evicted values are plain ArrayBuffers (no vtk objects) -> reclaimed by GC.
+const MESH_EXTRACTION_CACHE_LIMIT = 2
+function rememberMeshExtraction(seriesId: string, result: any) {
+  if (meshExtractionCache.has(seriesId)) meshExtractionCache.delete(seriesId)
+  meshExtractionCache.set(seriesId, result)
+  while (meshExtractionCache.size > MESH_EXTRACTION_CACHE_LIMIT) {
+    const oldestKey = meshExtractionCache.keys().next().value
+    if (!oldestKey) break
+    meshExtractionCache.delete(oldestKey)
+  }
+}
 
 function applyRenderQuality(mapper: any, quality: RenderQuality, interacting = false) {
   const applied = applyVtkVolumeQuality(mapper, quality, interacting)
@@ -1095,10 +1109,11 @@ function VtkJsBoneWindowViewerInner({
     const tubeData = pendingCanalsRef.current
     const leftVis = tubeData?.left?.visible !== false
     const rightVis = tubeData?.right?.visible !== false
+    const userVisible = canalVisible !== false
     ;(['left', 'right'] as const).forEach(side => {
-      state.canalTubes[side].actor.setVisibility(cutting && (side === 'left' ? leftVis : rightVis))
+      state.canalTubes[side].actor.setVisibility(userVisible && cutting && (side === 'left' ? leftVis : rightVis))
     })
-  }, [])
+  }, [canalVisible])
   ;(window as any).__syncCanal = syncCanalVisibility
 
   // ── Cut-open internal detail (gradient-magnitude opacity) ──
@@ -1126,7 +1141,7 @@ function VtkJsBoneWindowViewerInner({
   // Sync canal visibility when depth, focus, or ROI changes
   useEffect(() => {
     syncCanalVisibility()
-  }, [depth, focusMode])
+  }, [depth, focusMode, roiActive, syncCanalVisibility])
 
   // Sync cut-open internal detail when depth, focus, or ROI changes
   useEffect(() => {
@@ -1192,6 +1207,16 @@ function VtkJsBoneWindowViewerInner({
     renderMetricsRef.current.renders += 1
     if (import.meta.env.DEV) console.log('[HHOYU Imaging Perf] Interactive 3D forced render', { reason })
   }, [])
+
+  const toggleCanalVisibility = useCallback(() => {
+    const state = vtkRef.current
+    const nextVisible = !(canalVisible !== false)
+    setCanalVisible(nextVisible)
+    Object.values(state?.canalTubes || {}).forEach((tube: any) => {
+      tube?.actor?.setVisibility?.(nextVisible)
+    })
+    scheduleRender('toggle:nerve-canal')
+  }, [canalVisible, scheduleRender])
 
   const syncVtkLayout = useCallback((reason: string, final = false) => {
     const run = () => {
@@ -1507,7 +1532,7 @@ function VtkJsBoneWindowViewerInner({
       let reuseResult: any = meshExtractionCache.get(seriesId)
       if (!reuseResult) {
         reuseResult = await loadMeshFromDisk(seriesId)
-        if (reuseResult) meshExtractionCache.set(seriesId, reuseResult)
+        if (reuseResult) rememberMeshExtraction(seriesId, reuseResult)
       }
       if (reuseResult) {
         console.info('[Mesh Cache] reusing 3D bone mesh for series', seriesId)
@@ -1567,7 +1592,7 @@ function VtkJsBoneWindowViewerInner({
       // Cache the validated native result (memory + disk) so re-entering 3D骨面 for the
       // same series — even after an app restart — reuses it instead of re-extracting.
       if (!reuseResult) {
-        meshExtractionCache.set(seriesId, nativeResult)
+        rememberMeshExtraction(seriesId, nativeResult)
         void saveMeshToDisk(seriesId, nativeResult)
       }
       currentMeshNativeResultRef.current = normalizeNativeMeshResult(nativeResult)
@@ -4485,14 +4510,7 @@ function VtkJsBoneWindowViewerInner({
         <button
           type="button"
           disabled={!ready}
-          onClick={() => {
-            const c = vtkRef.current
-            const cur = c?.canalTubes?.left?.actor?.getVisibility?.()
-            const nv = cur === false
-            setCanalVisible(nv)
-            Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(nv))
-            c?.renderWindow?.render?.()
-          }}
+          onClick={toggleCanalVisibility}
           className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-all disabled:opacity-40 ${
             canalVisible !== false
               ? 'border-violet-500/60 bg-violet-900/80 text-violet-200 shadow-sm shadow-violet-900/50'
@@ -4568,19 +4586,19 @@ function VtkJsBoneWindowViewerInner({
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" onClick={toggleMeshVisibility} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">骨面 {meshActorRef.current?.actor?.getVisibility?.() ? '●' : '○'}</button>
-                  <button type="button" onClick={() => { const v = !boneXray; setBoneXray(v); meshActorRef.current?.actor?.getProperty?.()?.setOpacity?.(v ? 0.38 : 0.90); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">透视 {boneXray ? '●' : '○'}</button>
+                  <button type="button" onClick={() => { const v = !boneXray; setBoneXray(v); meshActorRef.current?.actor?.getProperty?.()?.setOpacity?.(v ? 0.38 : 0.90); scheduleRender('toggle:bone-xray') }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">透视 {boneXray ? '●' : '○'}</button>
                   {metalActorRef.current && (
-                    <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">植体 {metalVisible ? '●' : '○'}</button>
+                    <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); scheduleRender('toggle:metal') }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">植体 {metalVisible ? '●' : '○'}</button>
                   )}
-                  <button type="button" onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">神经管</button>
+                  <button type="button" onClick={toggleCanalVisibility} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">神经管 {canalVisible !== false ? '●' : '○'}</button>
                   {airwayActorRef.current && (
-                    <button type="button" onClick={() => { const v = !airwayVisible; setAirwayVisible(v); airwayActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">气道 {airwayVisible ? '●' : '○'}</button>
+                    <button type="button" onClick={() => { const v = !airwayVisible; setAirwayVisible(v); airwayActorRef.current?.actor?.setVisibility(v); scheduleRender('toggle:airway') }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">气道 {airwayVisible ? '●' : '○'}</button>
                   )}
                   {mandibleActorRef.current && (
-                    <button type="button" onClick={() => { const v = !mandibleVisible; setMandibleVisible(v); mandibleActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">下颌骨 {mandibleVisible ? '●' : '○'}</button>
+                    <button type="button" onClick={() => { const v = !mandibleVisible; setMandibleVisible(v); mandibleActorRef.current?.actor?.setVisibility(v); scheduleRender('toggle:mandible') }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">下颌骨 {mandibleVisible ? '●' : '○'}</button>
                   )}
                   {teethActorRef.current && (
-                    <button type="button" onClick={() => { const v = !teethVisible; setTeethVisible(v); teethActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">牙齿 {teethVisible ? '●' : '○'}</button>
+                    <button type="button" onClick={() => { const v = !teethVisible; setTeethVisible(v); teethActorRef.current?.actor?.setVisibility(v); scheduleRender('toggle:teeth') }} className="rounded bg-white/10 px-2.5 py-1 text-[11px] text-gray-200 hover:bg-white/20">牙齿 {teethVisible ? '●' : '○'}</button>
                   )}
                   <button type="button" onClick={removeCurrentMesh} className="rounded bg-red-950/70 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-900/80">删除全部</button>
                 </div>
@@ -4960,7 +4978,7 @@ function VtkJsBoneWindowViewerInner({
       )}
       {/* ── Auto-generated mesh loading overlay (3D骨面 mode) ── */}
       {roiLocalMeshBusy && ready && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85">
+        <div className="absolute inset-0 z-[5] flex items-center justify-center bg-black/85">
           <div className="flex min-w-[280px] flex-col items-center gap-3">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-teal-500 border-t-transparent" />
             <span className="text-sm text-teal-300">
@@ -4995,7 +5013,7 @@ function VtkJsBoneWindowViewerInner({
         </div>
       )}
       {toolbarMode === 'mesh' && meshStatus === 'generating' && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85">
+        <div className="absolute inset-0 z-[5] flex items-center justify-center bg-black/85">
           <div className="flex flex-col items-center gap-3 min-w-[280px]">
             <div className="w-8 h-8 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
             <span className="text-sm text-violet-300">{meshStatusText || '正在生成 3D 骨面…'}</span>
@@ -5043,13 +5061,13 @@ function VtkJsBoneWindowViewerInner({
               <button type="button" onClick={toggleMeshVisibility}
                 className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">骨面 {meshLayers.bone.actorRef.current?.actor?.getVisibility?.() ? '●' : '○'}</button>
               {metalActorRef.current && (
-                <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }}
+                <button type="button" onClick={() => { const v = !metalVisible; setMetalVisible(v); metalActorRef.current?.actor?.setVisibility(v); scheduleRender('toggle:metal') }}
                   className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">植体 {metalVisible ? '●' : '○'}</button>
               )}
-              <button type="button" onClick={() => { const c = vtkRef.current; const v = !c?.canalTubes?.left?.actor?.getVisibility?.(); Object.values(c?.canalTubes || {}).forEach((t: any) => t?.actor?.setVisibility?.(v)); c?.renderWindow?.render?.() }}
-                className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">神经管</button>
+              <button type="button" onClick={toggleCanalVisibility}
+                className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">神经管 {canalVisible !== false ? '●' : '○'}</button>
               {airwayActorRef.current && (
-                <button type="button" onClick={() => { const v = !airwayVisible; setAirwayVisible(v); airwayActorRef.current?.actor?.setVisibility(v); vtkRef.current?.renderWindow?.render?.() }}
+                <button type="button" onClick={() => { const v = !airwayVisible; setAirwayVisible(v); airwayActorRef.current?.actor?.setVisibility(v); scheduleRender('toggle:airway') }}
                   className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-white/20">气道 {airwayVisible ? '●' : '○'}</button>
               )}
               <button type="button" onClick={removeCurrentMesh}

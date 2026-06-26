@@ -9,12 +9,46 @@
 const CACHE_DIR = 'mesh-cache'
 const VERSION = 1
 const LAYERS = ['bone', 'metal', 'airway', 'mandible', 'teeth'] as const
+const MAX_CACHE_CASES = 20
 
 function safeKey(seriesId: string): string {
   return (seriesId || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120)
 }
 function fsApi(): any {
   return (window as any).electronAPI?.fs
+}
+
+async function pruneMeshDiskCache(keepKey: string): Promise<void> {
+  const fs = fsApi()
+  if (!fs?.listDir || !fs?.loadJson || !fs?.removeFile) return
+  try {
+    const entries: string[] = await fs.listDir(CACHE_DIR)
+    const jsonFiles = entries.filter(name => name.endsWith('.json'))
+    if (jsonFiles.length <= MAX_CACHE_CASES) return
+
+    const metas = await Promise.all(jsonFiles.map(async file => {
+      const key = file.slice(0, -5)
+      try {
+        const meta = await fs.loadJson(`${CACHE_DIR}/${file}`)
+        return { key, savedAt: Number(meta?.savedAt) || 0 }
+      } catch {
+        return { key, savedAt: 0 }
+      }
+    }))
+
+    const stale = metas
+      .filter(item => item.key !== keepKey)
+      .sort((a, b) => a.savedAt - b.savedAt)
+      .slice(0, Math.max(0, jsonFiles.length - MAX_CACHE_CASES))
+
+    await Promise.all(stale.flatMap(({ key }) => [
+      fs.removeFile(`${CACHE_DIR}/${key}.json`).catch(() => {}),
+      fs.removeFile(`${CACHE_DIR}/${key}.bin`).catch(() => {}),
+    ]))
+    if (stale.length > 0) console.info('[MeshDiskCache] pruned', stale.length, 'old cases')
+  } catch (e) {
+    console.warn('[MeshDiskCache] prune failed:', e)
+  }
 }
 
 /** 把 worker 返回的 nativeResult 落盘。返回是否成功。 */
@@ -50,6 +84,7 @@ export async function saveMeshToDisk(seriesId: string, nativeResult: any): Promi
       version: VERSION, seriesId, savedAt: Date.now(), layers, metrics: nativeResult?.metrics ?? null,
     })
     console.info('[MeshDiskCache] saved', key, `${(offset / 1048576).toFixed(1)}MB`)
+    void pruneMeshDiskCache(key)
     return true
   } catch (e) {
     console.warn('[MeshDiskCache] save failed:', e)

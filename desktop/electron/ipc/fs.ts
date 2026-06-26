@@ -54,6 +54,18 @@ function resolveAppDataPath(relativePath: string): string {
   return resolved
 }
 
+function assertRealAppDataTarget(resolvedPath: string): string {
+  const appDataRoot = realNormalized(APP_DATA_DIR)
+  const parentDir = path.dirname(resolvedPath)
+  if (fs.existsSync(parentDir) && !isWithin(appDataRoot, realNormalized(parentDir))) {
+    throw new Error('缓存路径超出桌面端数据目录')
+  }
+  if (fs.existsSync(resolvedPath) && !isWithin(appDataRoot, realNormalized(resolvedPath))) {
+    throw new Error('缓存路径超出桌面端数据目录')
+  }
+  return resolvedPath
+}
+
 function ensureAppDirs(): void {
   const dirs = ['cases', 'screenshots', 'thumbnails', 'cache', 'logs', 'settings']
   for (const dir of dirs) {
@@ -166,23 +178,25 @@ export function registerFsHandlers(): void {
   })
 
   trustedHandle('fs:ensure-dir', async (_event, dirPath: string) => {
-    const resolvedPath = resolveAppDataPath(dirPath)
+    const resolvedPath = assertRealAppDataTarget(resolveAppDataPath(dirPath))
     if (!fs.existsSync(resolvedPath)) {
       fs.mkdirSync(resolvedPath, { recursive: true })
     }
+    assertRealAppDataTarget(resolvedPath)
   })
 
   trustedHandle('fs:write-file', async (_event, filePath: string, data: ArrayBuffer) => {
-    const resolvedPath = resolveAppDataPath(filePath)
+    const resolvedPath = assertRealAppDataTarget(resolveAppDataPath(filePath))
     const dir = path.dirname(resolvedPath)
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true })
     }
+    assertRealAppDataTarget(resolvedPath)
     fs.writeFileSync(resolvedPath, Buffer.from(data))
   })
 
   trustedHandle('fs:remove-file', async (_event, filePath: string) => {
-    const resolvedPath = resolveAppDataPath(filePath)
+    const resolvedPath = assertRealAppDataTarget(resolveAppDataPath(filePath))
     if (fs.existsSync(resolvedPath)) {
       fs.unlinkSync(resolvedPath)
     }
@@ -190,21 +204,22 @@ export function registerFsHandlers(): void {
 
   trustedHandle('fs:list-dir', async (_event, dirPath: string) => {
     // Resolve relative paths against APP_DATA_DIR
-    const resolvedPath = resolveAppDataPath(dirPath)
+    const resolvedPath = assertRealAppDataTarget(resolveAppDataPath(dirPath))
     if (!fs.existsSync(resolvedPath)) return []
     return fs.readdirSync(resolvedPath)
   })
 
   // ── Local cache persistence ──
   trustedHandle('fs:save-json', async (_event, relativePath: string, data: any) => {
-    const fullPath = resolveAppDataPath(relativePath)
+    const fullPath = assertRealAppDataTarget(resolveAppDataPath(relativePath))
     const dir = path.dirname(fullPath)
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+    assertRealAppDataTarget(fullPath)
     fs.writeFileSync(fullPath, JSON.stringify(data, null, 2))
   })
 
   trustedHandle('fs:load-json', async (_event, relativePath: string) => {
-    const fullPath = resolveAppDataPath(relativePath)
+    const fullPath = assertRealAppDataTarget(resolveAppDataPath(relativePath))
     if (!fs.existsSync(fullPath)) return null
     return JSON.parse(fs.readFileSync(fullPath, 'utf-8'))
   })

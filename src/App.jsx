@@ -159,6 +159,17 @@ export default function App() {
     navigate('/', { replace: true })
   }, [isElectronDicomRuntime, authLoading, user, location.pathname, navigate])
 
+  // ── CBCT 工作区「保活」(keep-alive) ──
+  // 影像工作区一旦打开就保持挂载，切到首页/消息/创作者等只用 display:none 隐藏，
+  // 不卸载、不释放当前患者的体数据 + Mesh + WebGL 上下文；切回来瞬间恢复，零重载。
+  // 渲染由 viewer 内的 IntersectionObserver 在隐藏时自动暂停（不空转烧 GPU）。
+  // 真正的释放只发生在：① 加载新患者（DesktopDicomPage 内部 releaseNativeHandles）；
+  // ② App 退出（组件真正卸载）。导航切换不再触发释放。
+  const [dicomEverOpened, setDicomEverOpened] = useState(false)
+  useEffect(() => {
+    if (isElectronDicomRuntime && isDicomWorkspace && !authLoading && user) setDicomEverOpened(true)
+  }, [isElectronDicomRuntime, isDicomWorkspace, authLoading, user])
+
   // ── Auth wrappers (P0 fix: useRef for stable references, preserving memo) ──
   const userRef = useRef(user)
   userRef.current = user
@@ -447,9 +458,11 @@ export default function App() {
               onUserClick={uid => { if (uid && uid !== 'me') setViewProfileId(uid) }} startChatWithUser={messagingUser}
               onChatStarted={() => setMessagingUser(null)} onLogin={() => setShowAuthModal(true)} /></Suspense>} />
             <Route path="/creator" element={<Suspense fallback={<PageFallback />}><CreatorPage onLogin={() => setShowAuthModal(true)} onOpenDicom={() => navigate('/dicom')} /></Suspense>} />
-            <Route path="/dicom" element={isElectronDicomRuntime && (authLoading || !user) ? <PageFallback /> : (
-              <Suspense fallback={<PageFallback />}><DicomPage /></Suspense>
-            )} />
+            <Route path="/dicom" element={
+              isElectronDicomRuntime
+                ? ((authLoading || !user) ? <PageFallback /> : null /* 桌面端：实际工作区由下方常驻 keep-alive host 渲染 */)
+                : <Suspense fallback={<PageFallback />}><DicomPage /></Suspense> /* 浏览器：下载提示，无需保活 */
+            } />
             <Route path="/medical-records/ai" element={<Suspense fallback={<PageFallback />}><AIMedicalRecordsPage /></Suspense>} />
             <Route path="/ai/case-organize" element={<Suspense fallback={<PageFallback />}><AICaseOrganizePage /></Suspense>} />
             <Route path="/bookmarks" element={<Suspense fallback={<PageFallback />}><BookmarksPage {...feedProps} onLogin={() => setShowAuthModal(true)} /></Suspense>} />
@@ -472,6 +485,16 @@ export default function App() {
               onFollow={handleFollow} following={following} /></Suspense>} />
           </Routes>
         </ErrorBoundary>
+        {/* 常驻 CBCT 工作区（桌面端 keep-alive）：首次打开后保持挂载，
+            非 /dicom 路由用 display:none 隐藏，切回零重载。独立 ErrorBoundary，
+            影像页崩溃不波及首页。 */}
+        {isElectronDicomRuntime && dicomEverOpened && (
+          <div style={{ display: isDicomWorkspace ? 'block' : 'none' }} aria-hidden={!isDicomWorkspace}>
+            <ErrorBoundary onReset={() => navigate('/')}>
+              <Suspense fallback={<PageFallback />}><DicomPage /></Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
       </main>
 
       {/* Right sidebar */}
