@@ -924,7 +924,6 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
           {[
             { id: 'library', label: '📦 素材库' },
             { id: 'ai-tools', label: '📋 AI病历' },
-            { id: 'dicom', label: '🩻 医学影像' },
             { id: 'studio', label: '🎬 创作工坊' },
             { id: 'shares', label: '📤 分享记录' },
           ].map(t => (
@@ -1112,45 +1111,6 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
           <div className="relative max-w-5xl w-full max-h-[90vh]" onClick={e => e.stopPropagation()}>
             <button onClick={() => setPreviewImage(null)} className="absolute -top-10 right-0 text-white hover:text-gray-300 text-sm font-bold z-10">✕ 关闭</button>
             <img src={previewImage.src} alt={previewImage.title || '图片素材'} className="mx-auto max-h-[85vh] rounded-lg object-contain" />
-          </div>
-        </div>
-      )}
-
-      {/* ════════════════ TAB: 医学影像 ════════════════ */}
-      {tab === 'dicom' && (
-        <div className="p-4">
-          <div className="rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
-            <div className="p-5 border-b border-gray-100 dark:border-gray-800">
-              <h2 className="text-base font-bold text-gray-900 dark:text-white">桌面 CBCT / DICOM 医学影像工作站</h2>
-              <p className="mt-2 text-sm text-gray-500 dark:text-gray-400 leading-relaxed">
-                原始影像仅在桌面客户端本地处理。支持切片查看、专业 MPR、内部观察 3D、全景视图与神经管标记；需要协作时，仅上传脱敏后的轻量病例素材。
-              </p>
-            </div>
-            <div className="p-5 flex flex-wrap items-center justify-between gap-4 bg-gray-50 dark:bg-gray-900/50">
-              <p className="text-xs text-gray-400">原始 DICOM 不上传云端</p>
-              <button onClick={onOpenDicom} className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold px-5 py-2 rounded-full transition-colors">
-                打开影像工作站
-              </button>
-            </div>
-            <div className="px-5 pb-5 bg-gray-50 dark:bg-gray-900/50">
-              <div className="rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30 px-4 py-4">
-                <p className="text-sm font-bold text-blue-900 dark:text-blue-100">还没有安装桌面客户端？</p>
-                <p className="mt-2 text-xs leading-relaxed text-blue-700 dark:text-blue-200">
-                  浏览器端只保留入口提示，不接收 CBCT / DICOM 原始文件。请下载 HHOYU Dental Imaging Client，在本机完成解析、MPR、3D 查看、全景/植入和沟通截图。
-                </p>
-                <a
-                  href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
-                  download
-                  className="mt-4 inline-flex h-10 items-center rounded-full bg-blue-600 px-4 text-xs font-bold text-white transition-colors hover:bg-blue-700"
-                >
-                  下载 Windows 桌面客户端 Beta
-                </a>
-                <p className="mt-3 text-xs leading-relaxed text-blue-700 dark:text-blue-200">
-                  当前为 Windows 测试版。首次安装可能显示“未知发布者”提示，请仅从 HHOYU 官网下载。
-                </p>
-                <p className="mt-3 text-xs text-blue-700 dark:text-blue-200">仅用于辅助展示与交流，不替代医生诊断。</p>
-              </div>
-            </div>
           </div>
         </div>
       )}

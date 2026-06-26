@@ -93,6 +93,7 @@ export default function App() {
   const currentPage = getPageFromPath(location.pathname)
   const isDicomWorkspace = currentPage === 'dicom'
   const isFullScreenPage = isDicomWorkspace
+  const isElectronDicomRuntime = !!(window.electronAPI?.imaging && window.electronAPI?.fs)
 
   // ── Current user state ──
   const [currentUser, setCurrentUser] = useState(() => {
@@ -152,11 +153,11 @@ export default function App() {
   const [authReturnPath, setAuthReturnPath] = useState(null)
 
   useEffect(() => {
-    if (authLoading || user || location.pathname !== '/dicom') return
+    if (!isElectronDicomRuntime || authLoading || user || location.pathname !== '/dicom') return
     setAuthReturnPath('/dicom')
     setShowAuthModal(true)
     navigate('/', { replace: true })
-  }, [authLoading, user, location.pathname, navigate])
+  }, [isElectronDicomRuntime, authLoading, user, location.pathname, navigate])
 
   // ── Auth wrappers (P0 fix: useRef for stable references, preserving memo) ──
   const userRef = useRef(user)
@@ -446,7 +447,7 @@ export default function App() {
               onUserClick={uid => { if (uid && uid !== 'me') setViewProfileId(uid) }} startChatWithUser={messagingUser}
               onChatStarted={() => setMessagingUser(null)} onLogin={() => setShowAuthModal(true)} /></Suspense>} />
             <Route path="/creator" element={<Suspense fallback={<PageFallback />}><CreatorPage onLogin={() => setShowAuthModal(true)} onOpenDicom={() => navigate('/dicom')} /></Suspense>} />
-            <Route path="/dicom" element={authLoading || !user ? <PageFallback /> : (
+            <Route path="/dicom" element={isElectronDicomRuntime && (authLoading || !user) ? <PageFallback /> : (
               <Suspense fallback={<PageFallback />}><DicomPage /></Suspense>
             )} />
             <Route path="/medical-records/ai" element={<Suspense fallback={<PageFallback />}><AIMedicalRecordsPage /></Suspense>} />

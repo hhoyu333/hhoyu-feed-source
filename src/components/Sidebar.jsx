@@ -15,6 +15,12 @@ function buildNavItems(user, isRole) {
         <path strokeLinecap="round" strokeLinejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
       </svg>
     )},
+    { id: 'dicom', label: 'CT查看', icon: (active) => (
+      <svg className="w-6 h-6 xl:w-6 xl:h-6" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 0 : 2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 5.25A2.25 2.25 0 016.75 3h10.5a2.25 2.25 0 012.25 2.25v13.5A2.25 2.25 0 0117.25 21H6.75a2.25 2.25 0 01-2.25-2.25V5.25z" />
+        <path strokeLinecap="round" strokeLinejoin="round" d="M8 7.5h8M8 16.5h8M8.25 12h7.5M12 8.25v7.5M9.75 9.75l4.5 4.5M14.25 9.75l-4.5 4.5" />
+      </svg>
+    )},
     { id: 'explore', label: '发现', icon: (active) => (
       <svg className="w-6 h-6 xl:w-6 xl:h-6" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 0 : 2}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
