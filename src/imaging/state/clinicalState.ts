@@ -49,6 +49,21 @@ let state: ClinicalState = {
 
 const listeners = new Set<StateChangeHandler>()
 
+const initialClinicalState = (): ClinicalState => ({
+  cprSelection: null,
+  roiBox: null,
+  roiEnabled: false,
+  cameraView: null,
+  bonePreset: 'dentalBone',
+  qualityPreset: 'high',
+  meshVisible: false,
+  nerveVisible: true,
+  ghostVisible: true,
+  ghostOpacity: 0.20,
+  screenshotRequested: false,
+  localMesh: { status: 'idle' },
+})
+
 export function getClinicalState(): Readonly<ClinicalState> {
   return state
 }
@@ -68,6 +83,14 @@ export function updateClinicalState(patch: Partial<ClinicalState>): void {
 export function subscribeClinicalState(handler: StateChangeHandler): () => void {
   listeners.add(handler)
   return () => { listeners.delete(handler) }
+}
+
+/** Reset the temporary imaging workflow when the user opens a different DICOM case. */
+export function resetClinicalState(): void {
+  const next = initialClinicalState()
+  const changed = Object.keys(next) as (keyof ClinicalState)[]
+  state = next
+  listeners.forEach(fn => fn(state, changed))
 }
 
 // ── Higher-level actions ──

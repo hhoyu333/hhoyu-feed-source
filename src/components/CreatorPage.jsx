@@ -42,11 +42,27 @@ function formatAssetBytes(value) {
 
 function localAssetKindLabel(asset) {
   if (asset?.type === 'mesh') return 'MESH'
+  if (asset?.fileType?.startsWith?.('video/')) return '视频'
   if (asset?.type === 'screenshot') return '截图'
   return 'STL'
 }
 
-function LocalCaseLibrary({ apiCall, toast, confirm }) {
+function appDataPath(appData, relativePath) {
+  const sep = String(appData || '').includes('\\') ? '\\' : '/'
+  return `${String(appData || '').replace(/[\\/]+$/, '')}${sep}${String(relativePath || '').replace(/[\\/]/g, sep)}`
+}
+
+function inferAssetMediaType(asset) {
+  const fileType = String(asset?.fileType || '').toLowerCase()
+  const fileName = String(asset?.fileName || asset?.relativePath || asset?.outputPath || '').toLowerCase()
+  if (asset?.type === 'mesh') return 'mesh'
+  if (fileType === 'model/stl' || fileName.endsWith('.stl') || asset?.type === 'stl') return 'stl'
+  if (fileType.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(fileName)) return 'video'
+  if (fileType.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(fileName) || asset?.type === 'screenshot') return 'image'
+  return 'file'
+}
+
+function LocalCaseLibrary({ apiCall, toast, confirm, onOpenDicom }) {
   const [patients, setPatients] = useState([])
   const [assets, setAssets] = useState([])
   const [loading, setLoading] = useState(true)
@@ -56,6 +72,7 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
   const [sendNote, setSendNote] = useState('')
   const [sendingToChat, setSendingToChat] = useState(false)
   const [chatLoading, setChatLoading] = useState(false)
+  const [previewAsset, setPreviewAsset] = useState(null)
 
   const loadLocal = useCallback(async () => {
     if (!window.electronAPI?.fs) { setLoading(false); return }
@@ -91,6 +108,45 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
     }
   }
 
+  const openAsset = async (asset) => {
+    const kind = inferAssetMediaType(asset)
+    if (kind === 'mesh' || kind === 'stl') {
+      try {
+        sessionStorage.setItem('hhoyu:pending-local-mesh-asset', JSON.stringify({
+          id: asset.id,
+          assetId: asset.id,
+          type: asset.type,
+          title: asset.title,
+          relativePath: asset.relativePath || asset.outputPath,
+          outputPath: asset.outputPath || asset.relativePath,
+          fileName: asset.fileName,
+          fileType: asset.fileType,
+        }))
+      } catch {}
+      toast('正在打开医学影像 3D骨面，请确认已加载对应 DICOM 序列。', 'info')
+      onOpenDicom?.()
+      return
+    }
+    if (kind === 'image' || kind === 'video') {
+      const fsApi = window.electronAPI?.fs
+      if (!fsApi?.readFileBuffer || !fsApi?.getAppDataPath) return toast('本地预览不可用', 'warning')
+      try {
+        const appData = await fsApi.getAppDataPath()
+        const buffer = await fsApi.readFileBuffer(appDataPath(appData, asset.relativePath || asset.outputPath))
+        const blob = new Blob([buffer], { type: asset.fileType || (kind === 'video' ? 'video/mp4' : 'image/png') })
+        const url = URL.createObjectURL(blob)
+        setPreviewAsset({ asset, kind, url })
+      } catch (e) {
+        toast(e.message || '打开本地素材失败', 'error')
+      }
+    }
+  }
+
+  const closePreviewAsset = () => {
+    if (previewAsset?.url) URL.revokeObjectURL(previewAsset.url)
+    setPreviewAsset(null)
+  }
+
   const openSendAsset = async (asset) => {
     setSendingAsset(asset)
     setSendConversation(null)
@@ -110,23 +166,28 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
     if (!sendingAsset || !sendConversation || sendingToChat) return
     setSendingToChat(true)
     try {
-      const buffer = await window.electronAPI.fs.readFileBuffer(sendingAsset.outputPath || sendingAsset.relativePath)
-      const file = new File([buffer], sendingAsset.fileName || 'cbct.stl', { type: sendingAsset.fileType || 'model/stl' })
+      const appData = await window.electronAPI.fs.getAppDataPath()
+      const sourcePath = sendingAsset.outputPath || sendingAsset.relativePath
+      const buffer = await window.electronAPI.fs.readFileBuffer(appDataPath(appData, sourcePath))
+      const kind = inferAssetMediaType(sendingAsset)
+      const fileType = sendingAsset.fileType || (kind === 'stl' || kind === 'mesh' ? 'model/stl' : 'application/octet-stream')
+      const file = new File([buffer], sendingAsset.fileName || (kind === 'stl' || kind === 'mesh' ? 'cbct.stl' : 'hhoyu-asset'), { type: fileType })
       const form = new FormData()
       form.append('file', file, file.name)
       const upload = await apiCall('/api/im/upload', { method: 'POST', body: form })
+      const messageType = kind === 'image' ? 'image' : kind === 'video' ? 'video' : 'file'
       await apiCall(`/api/im/conversations/${sendConversation.conversation_id || sendConversation.id}/messages`, {
         method: 'POST',
         body: JSON.stringify({
-          type: 'file',
-          body: sendNote.trim() || `${sendingAsset.title || 'CBCT STL'} · ${formatAssetBytes(sendingAsset.fileSizeBytes)}`,
+          type: messageType,
+          body: sendNote.trim() || `${sendingAsset.title || 'CBCT 素材'} · ${formatAssetBytes(sendingAsset.fileSizeBytes)}`,
           payload: {
             url: upload.url,
+            thumbnailUrl: upload.thumbnailUrl || sendingAsset.thumbnailUrl,
             title: sendingAsset.title || 'CBCT 三维素材',
             fileName: file.name,
-            fileType: sendingAsset.fileType || 'model/stl',
+            fileType,
             sizeBytes: sendingAsset.fileSizeBytes,
-            thumbnailUrl: sendingAsset.thumbnailUrl,
           },
           clientMessageId: `stl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         }),
@@ -168,9 +229,16 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
         <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {assets.map(asset => (
             <div key={asset.id} className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden bg-white dark:bg-gray-900">
-              <div className="aspect-video bg-gray-900">
-                <img src={asset.thumbnailUrl} alt="" className="w-full h-full object-cover" />
-              </div>
+              <button type="button" onClick={() => openAsset(asset)} className="group block aspect-video w-full bg-gray-900 text-left">
+                {asset.thumbnailUrl ? (
+                  <img src={asset.thumbnailUrl} alt="" className="w-full h-full object-cover transition-transform group-hover:scale-[1.02]" />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-xs font-bold text-gray-400">
+                    {localAssetKindLabel(asset)}
+                  </div>
+                )}
+                <span className="sr-only">打开素材</span>
+              </button>
               <div className="p-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -202,6 +270,18 @@ function LocalCaseLibrary({ apiCall, toast, confirm }) {
               </div>
             </div>
           ))}
+        </div>
+      )}
+      {previewAsset && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={closePreviewAsset}>
+          <div className="relative max-h-[90vh] w-full max-w-5xl" onClick={e => e.stopPropagation()}>
+            <button onClick={closePreviewAsset} className="absolute -top-10 right-0 text-sm font-bold text-white hover:text-gray-300">关闭</button>
+            {previewAsset.kind === 'video' ? (
+              <video src={previewAsset.url} controls autoPlay playsInline className="max-h-[86vh] w-full rounded-lg bg-black" />
+            ) : (
+              <img src={previewAsset.url} alt={previewAsset.asset?.title || '本地素材'} className="mx-auto max-h-[86vh] rounded-lg object-contain" />
+            )}
+          </div>
         </div>
       )}
       {sendingAsset && (
@@ -307,6 +387,7 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
   const [playingVideo, setPlayingVideo] = useState(null)  // { src, poster } to play in overlay
   const [form, setForm] = useState({ title: '', script: '', style: '真实风格', backend: 'comfyui', duration: '30' })
   const [saving, setSaving] = useState(false)
+  const [previewImage, setPreviewImage] = useState(null)
 
   // ═══════════════ AI Creation state (创作工坊) ═══════════════
   const [aiMode, setAiMode] = useState('txt2img')
@@ -721,7 +802,10 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
                   <div className="flex items-start gap-3">
                     <div
                       className={`w-20 h-14 shrink-0 rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-700 flex items-center justify-center relative cursor-pointer group`}
-                      onClick={() => p.video_url && setPlayingVideo({ src: p.video_url, poster: p.cover_url || '' })}
+                      onClick={() => {
+                        if (p.video_url) setPlayingVideo({ src: p.video_url, poster: p.cover_url || '' })
+                        else if (p.cover_url) setPreviewImage({ src: p.cover_url, title: p.title || '图片素材' })
+                      }}
                     >
                       {p.cover_url ? (<img src={p.cover_url} alt="" className="w-full h-full object-cover" loading="lazy" decoding="async" />) : p.video_url ? (
                         <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-gray-800 to-gray-900">
@@ -793,6 +877,14 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
               </div>
             </div>
           )}
+          {previewImage && (
+            <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setPreviewImage(null)}>
+              <div className="relative max-w-5xl w-full max-h-[90vh]" onClick={e => e.stopPropagation()}>
+                <button onClick={() => setPreviewImage(null)} className="absolute -top-10 right-0 text-white hover:text-gray-300 text-sm font-bold z-10">✕ 关闭</button>
+                <img src={previewImage.src} alt={previewImage.title || '图片素材'} className="mx-auto max-h-[85vh] rounded-lg object-contain" />
+              </div>
+            </div>
+          )}
         </>) : (<>
           <div className="border-b border-gray-100 px-4 py-3 dark:border-gray-800">
             <div className="mb-3 flex items-center justify-between gap-3">
@@ -810,13 +902,25 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {materials.slice(0, 6).map(material => (
                   <article key={material.id} className="overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-                    <div className="aspect-video bg-gray-100 dark:bg-black">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = material.file_url || material.thumbnail_url
+                        if (!url) return
+                        if (String(material.file_type || '').startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(url)) {
+                          setPlayingVideo({ src: url, poster: material.thumbnail_url || '' })
+                        } else {
+                          setPreviewImage({ src: url, title: material.title || '医学沟通素材' })
+                        }
+                      }}
+                      className="block aspect-video w-full bg-gray-100 text-left dark:bg-black"
+                    >
                       {material.thumbnail_url || material.file_url ? (
                         <img src={material.thumbnail_url || material.file_url} alt="" className="h-full w-full object-cover" loading="lazy" />
                       ) : (
                         <div className="flex h-full items-center justify-center text-3xl text-gray-300">📎</div>
                       )}
-                    </div>
+                    </button>
                     <div className="p-3">
                       <div className="flex items-start gap-2">
                         <div className="min-w-0 flex-1">
@@ -838,7 +942,7 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
               </div>
             )}
           </div>
-          <LocalCaseLibrary apiCall={apiCall} toast={toast} confirm={confirm} />
+          <LocalCaseLibrary apiCall={apiCall} toast={toast} confirm={confirm} onOpenDicom={onOpenDicom} />
         </>)}
       </>)}
 

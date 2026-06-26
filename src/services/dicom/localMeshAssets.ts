@@ -1,9 +1,8 @@
 import { loadLocalStlAssets, saveLocalStlAssets } from './localStlAssets.js'
 import {
-  meshLayersToAsciiStl,
+  meshLayersToBinaryStl,
   normalizeNativeMeshResult,
   packMeshLayers,
-  textToArrayBuffer,
   unpackMeshLayers,
 } from '../../imaging/mesh/meshAssetSerialization'
 
@@ -76,10 +75,10 @@ export async function saveLocalMeshAsset(fsApi: any, payload: {
   roiLocalLayers
     .filter(layer => layer.kind === 'local-tooth-root')
     .forEach((layer, index) => stlParts.push({ name: `local-tooth-root-${index + 1}`, layer }))
-  const stlText = meshLayersToAsciiStl(stlParts, safeId(payload.title || id))
+  const stl = meshLayersToBinaryStl(stlParts, safeId(payload.title || id))
 
   await fsApi.writeFile(meshBinaryPath, packed.buffer)
-  await fsApi.writeFile(stlPath, textToArrayBuffer(stlText))
+  await fsApi.writeFile(stlPath, stl.buffer)
   await fsApi.saveJson(meshMetaPath, {
     version: VERSION,
     id,
@@ -91,7 +90,7 @@ export async function saveLocalMeshAsset(fsApi: any, payload: {
   })
 
   const current = await loadLocalStlAssets(fsApi)
-  const triangleCount = Number(nativeResult.bone?.triangleCount || 0)
+  const triangleCount = Number(nativeResult.bone?.triangleCount || stl.triangleCount || 0)
   const asset = {
     id,
     type: 'mesh',
@@ -107,7 +106,7 @@ export async function saveLocalMeshAsset(fsApi: any, payload: {
     outputPath: stlPath,
     meshMetaPath,
     meshBinaryPath,
-    fileSizeBytes: packed.byteLength,
+    fileSizeBytes: packed.byteLength + stl.buffer.byteLength,
     triangleCount,
     roiLocalLayerCount: roiLocalLayers.length,
     thumbnailUrl: createMeshThumbnail({ title: payload.title, triangleCount, roiLocalLayerCount: roiLocalLayers.length }),
@@ -122,7 +121,19 @@ export async function loadLatestLocalMeshAssetPayload(fsApi: any, seriesId?: str
   const assets = await loadLocalStlAssets(fsApi)
   const meshAssets = assets.filter((asset: any) => asset.type === 'mesh' && asset.meshMetaPath && asset.meshBinaryPath)
   const selected = meshAssets.find((asset: any) => seriesId && asset.seriesId === seriesId) || meshAssets[0]
+  return loadLocalMeshAssetPayload(fsApi, selected)
+}
+
+export async function loadLocalMeshAssetPayloadById(fsApi: any, assetId: string) {
+  if (!fsApi?.loadJson) return null
+  const assets = await loadLocalStlAssets(fsApi)
+  const selected = assets.find((asset: any) => String(asset.id) === String(assetId))
+  return loadLocalMeshAssetPayload(fsApi, selected)
+}
+
+async function loadLocalMeshAssetPayload(fsApi: any, selected: any) {
   if (!selected) return null
+  if (selected.type !== 'mesh' || !selected.meshMetaPath || !selected.meshBinaryPath) return { asset: selected, nativeResult: null, roiLocalLayers: [] }
   const meta = await fsApi.loadJson(selected.meshMetaPath)
   if (!meta || meta.version !== VERSION) return null
   const appData = await fsApi.getAppDataPath()

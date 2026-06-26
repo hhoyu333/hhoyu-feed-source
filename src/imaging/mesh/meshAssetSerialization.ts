@@ -36,6 +36,12 @@ function typedArrayBuffer(view: ArrayBufferView | ArrayBuffer | undefined): Arra
   return cloneArrayBuffer(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength))
 }
 
+function byteView(view: ArrayBufferView | ArrayBuffer | undefined): Uint8Array | null {
+  if (!view) return null
+  if (view instanceof ArrayBuffer) return new Uint8Array(view)
+  return new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+}
+
 function countTrianglesFromPolys(polys: ArrayLike<number>): number {
   let triangles = 0
   let i = 0
@@ -83,25 +89,25 @@ export function normalizeNativeMeshResult(nativeResult: any): any | null {
 }
 
 export function packMeshLayers(nativeResult: any, roiLocalLayers: Record<string, any>[] = []) {
-  const parts: ArrayBuffer[] = []
+  const parts: Uint8Array[] = []
   let offset = 0
   const layers: Record<string, PackedMeshLayerMeta> = {}
   const addLayer = (name: string, layer: any, extras: Record<string, any> = {}) => {
-    const pointsBuffer = typedArrayBuffer(layer?.pointsBuffer)
-    const polysBuffer = typedArrayBuffer(layer?.polysBuffer)
-    if (!pointsBuffer || !polysBuffer || pointsBuffer.byteLength === 0 || polysBuffer.byteLength === 0) return
+    const pointsBytes = byteView(layer?.pointsBuffer)
+    const polysBytes = byteView(layer?.polysBuffer)
+    if (!pointsBytes || !polysBytes || pointsBytes.byteLength === 0 || polysBytes.byteLength === 0) return
     layers[name] = {
       pointsOffset: offset,
-      pointsLen: pointsBuffer.byteLength,
-      polysOffset: offset + pointsBuffer.byteLength,
-      polysLen: polysBuffer.byteLength,
-      pointCount: layer.pointCount ?? Math.floor(pointsBuffer.byteLength / Float32Array.BYTES_PER_ELEMENT / 3),
-      triangleCount: layer.triangleCount ?? countTrianglesFromPolys(new Int32Array(polysBuffer)),
+      pointsLen: pointsBytes.byteLength,
+      polysOffset: offset + pointsBytes.byteLength,
+      polysLen: polysBytes.byteLength,
+      pointCount: layer.pointCount ?? Math.floor(pointsBytes.byteLength / Float32Array.BYTES_PER_ELEMENT / 3),
+      triangleCount: layer.triangleCount ?? countTrianglesFromPolys(new Int32Array(polysBytes.buffer, polysBytes.byteOffset, Math.floor(polysBytes.byteLength / Int32Array.BYTES_PER_ELEMENT))),
       bounds: layer.bounds ?? null,
       ...extras,
     }
-    parts.push(pointsBuffer, polysBuffer)
-    offset += pointsBuffer.byteLength + polysBuffer.byteLength
+    parts.push(pointsBytes, polysBytes)
+    offset += pointsBytes.byteLength + polysBytes.byteLength
   }
   for (const name of MESH_LAYER_NAMES) addLayer(name, nativeResult?.[name])
   roiLocalLayers.forEach((layer, index) => {
@@ -114,7 +120,7 @@ export function packMeshLayers(nativeResult: any, roiLocalLayers: Record<string,
   const blob = new Uint8Array(offset)
   let cursor = 0
   for (const part of parts) {
-    blob.set(new Uint8Array(part), cursor)
+    blob.set(part, cursor)
     cursor += part.byteLength
   }
   return { layers, buffer: blob.buffer, byteLength: offset }
@@ -154,8 +160,26 @@ function normal(ax: number, ay: number, az: number, bx: number, by: number, bz: 
   return [nx / len, ny / len, nz / len]
 }
 
-export function meshLayersToAsciiStl(parts: Array<{ name: string; layer: SerializedMeshLayer | any }>, solidName = 'hhoyu_mesh'): string {
-  const out: string[] = [`solid ${solidName}`]
+function countLayerTriangles(layer: SerializedMeshLayer | any): number {
+  if (Number.isFinite(Number(layer?.triangleCount)) && Number(layer.triangleCount) > 0) {
+    return Number(layer.triangleCount)
+  }
+  return countTrianglesFromPolys(new Int32Array(layer.polysBuffer))
+}
+
+export function meshLayersToBinaryStl(parts: Array<{ name: string; layer: SerializedMeshLayer | any }>, solidName = 'hhoyu_mesh'): { buffer: ArrayBuffer; triangleCount: number } {
+  const triangleCount = parts.reduce((sum, part) => sum + countLayerTriangles(part.layer), 0)
+  if (!triangleCount) return { buffer: new ArrayBuffer(84), triangleCount: 0 }
+  if (triangleCount > 0xffffffff) throw new Error('STL 三角面数量超过 binary STL 上限')
+
+  const buffer = new ArrayBuffer(84 + triangleCount * 50)
+  const bytes = new Uint8Array(buffer)
+  const header = new TextEncoder().encode(`HHOYU binary STL ${solidName}`.slice(0, 80))
+  bytes.set(header, 0)
+  const view = new DataView(buffer)
+  view.setUint32(80, triangleCount, true)
+  let offset = 84
+
   for (const part of parts) {
     const points = new Float32Array(part.layer.pointsBuffer)
     const polys = new Int32Array(part.layer.polysBuffer)
@@ -172,22 +196,23 @@ export function meshLayersToAsciiStl(parts: Array<{ name: string; layer: Seriali
           const bx = points[ib], by = points[ib + 1], bz = points[ib + 2]
           const cx = points[ic], cy = points[ic + 1], cz = points[ic + 2]
           const [nx, ny, nz] = normal(bx - ax, by - ay, bz - az, cx - ax, cy - ay, cz - az)
-          out.push(`  facet normal ${nx} ${ny} ${nz}`)
-          out.push('    outer loop')
-          out.push(`      vertex ${ax} ${ay} ${az}`)
-          out.push(`      vertex ${bx} ${by} ${bz}`)
-          out.push(`      vertex ${cx} ${cy} ${cz}`)
-          out.push('    endloop')
-          out.push('  endfacet')
+          view.setFloat32(offset, nx, true); offset += 4
+          view.setFloat32(offset, ny, true); offset += 4
+          view.setFloat32(offset, nz, true); offset += 4
+          view.setFloat32(offset, ax, true); offset += 4
+          view.setFloat32(offset, ay, true); offset += 4
+          view.setFloat32(offset, az, true); offset += 4
+          view.setFloat32(offset, bx, true); offset += 4
+          view.setFloat32(offset, by, true); offset += 4
+          view.setFloat32(offset, bz, true); offset += 4
+          view.setFloat32(offset, cx, true); offset += 4
+          view.setFloat32(offset, cy, true); offset += 4
+          view.setFloat32(offset, cz, true); offset += 4
+          view.setUint16(offset, 0, true); offset += 2
         }
       }
       i += Number.isFinite(n) && n > 0 ? n + 1 : 3
     }
   }
-  out.push(`endsolid ${solidName}`)
-  return out.join('\n')
-}
-
-export function textToArrayBuffer(text: string): ArrayBuffer {
-  return new TextEncoder().encode(text).buffer
+  return { buffer, triangleCount }
 }

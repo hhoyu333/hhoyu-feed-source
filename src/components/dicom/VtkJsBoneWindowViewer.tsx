@@ -7,6 +7,7 @@ import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData'
 import vtkPlane from '@kitware/vtk.js/Common/DataModel/Plane'
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction'
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction'
+import vtkSTLReader from '@kitware/vtk.js/IO/Geometry/STLReader'
 
 import type { BoneProfile } from './renderingProfiles'
 import { applyClinicalView, type ClinicalView, CLINICAL_VIEWS } from '../../imaging/camera/clinical-views'
@@ -65,7 +66,7 @@ import {
 import { defaultOverlay, drawMedicalOverlay } from '../../imaging/screenshot/medical-overlay'
 import { Interactive3DErrorBoundary } from './Interactive3DErrorBoundary'
 import { mountOrchestrator, unmountOrchestrator } from '../../imaging/state/clinical-orchestrator'
-import { updateClinicalState, getClinicalState, setRoiLocalMeshQueued, setRoiLocalMeshReady, setRoiLocalMeshFailed, subscribeClinicalState } from '../../imaging/state/clinicalState'
+import { updateClinicalState, getClinicalState, setRoiLocalMeshQueued, setRoiLocalMeshRunning, setRoiLocalMeshReady, setRoiLocalMeshFailed, subscribeClinicalState } from '../../imaging/state/clinicalState'
 import { createRoiLocalMeshRequest } from '../../imaging/mesh/roi-local-mesh'
 import { extractRoiSubVolume } from '../../imaging/mesh/roiSubVolume'
 import { generateRoiLocalMesh } from '../../imaging/mesh/generateRoiLocalMesh'
@@ -77,8 +78,8 @@ import { resolveVendorMeshPreset } from '../../services/dicom/vendorMeshPresets'
 // ── Mesh pipeline imports ──
 import { createMeshHook, type MeshHookApi } from '../../imaging/mesh/MeshExtractionHook'
 import { saveMeshToDisk, loadMeshFromDisk } from '../../services/dicom/meshDiskCache'
-import { saveLocalMeshAsset, loadLatestLocalMeshAssetPayload } from '../../services/dicom/localMeshAssets'
-import { createMeshActorFromNative, type MeshActorResult } from '../../imaging/mesh/vtk/VtkJsMeshActorFactory'
+import { saveLocalMeshAsset, loadLatestLocalMeshAssetPayload, loadLocalMeshAssetPayloadById } from '../../services/dicom/localMeshAssets'
+import { createMeshActor, createMeshActorFromNative, type MeshActorResult } from '../../imaging/mesh/vtk/VtkJsMeshActorFactory'
 import { createMeshLifecycle, type MeshLifecycleHandle } from '../../imaging/mesh/MeshLifecycleManager'
 
 // ── Mesh Layer System ──
@@ -215,7 +216,10 @@ type Props = {
   onStatusChange: (message: string) => void
   onError: (message: string) => void
   onCaptureReady?: (capture: null | ((options?: { format?: 'png' | 'webp' }) => Promise<Blob>)) => void
+  onRequestCapture?: (options?: { format?: 'png' | 'webp'; aspectRatio?: '16:9' }) => void | Promise<void>
   compact?: boolean
+  active?: boolean
+  ghostBoneOpacity?: number
   toolbarMode?: 'volume' | 'mesh'
 }
 type RenderQuality = VtkVolumeRenderQuality
@@ -527,6 +531,11 @@ function enableRenderAntiAliasing(genericRenderWindow: any, renderWindow: any) {
 
 function applyFullVolumeViewport(renderer: any) {
   renderer?.setViewport?.(0, 0, 1, 1)
+}
+
+function joinAppDataPath(appData: string, relativePath: string): string {
+  const sep = appData.includes('\\') ? '\\' : '/'
+  return `${appData.replace(/[\\/]+$/, '')}${sep}${String(relativePath || '').replace(/[\\/]/g, sep)}`
 }
 
 function values(value: any) {
@@ -887,6 +896,7 @@ export default function VtkJsBoneWindowViewer({
   onCaptureReady,
   onRequestCapture,
   compact,
+  active = true,
   ghostBoneOpacity: ghostBoneOpacityProp,
   toolbarMode,
 }: Props) {
@@ -900,12 +910,13 @@ export default function VtkJsBoneWindowViewer({
       series={series}
       onStatusChange={onStatusChange}
       onError={onError}
-      onCaptureReady={onCaptureReady}
-      onRequestCapture={onRequestCapture}
-      compact={compact}
-      ghostBoneOpacity={ghostBoneOpacityProp}
-      toolbarMode={toolbarMode}
-    />
+        onCaptureReady={onCaptureReady}
+        onRequestCapture={onRequestCapture}
+        compact={compact}
+        active={active}
+        ghostBoneOpacity={ghostBoneOpacityProp}
+        toolbarMode={toolbarMode}
+      />
     {/* below rendered via ErrorBoundary */}
   </Interactive3DErrorBoundary>
     )
@@ -925,6 +936,7 @@ function VtkJsBoneWindowViewerInner({
   onError,
   onCaptureReady,
   compact = false,
+  active = true,
   toolbarMode,
 }: Props) {
   const uid = useId().replace(/:/g, '')
@@ -1005,6 +1017,7 @@ function VtkJsBoneWindowViewerInner({
   const [roiActive, setRoiActive] = useState(false)
   const meshLifecycleRef = useRef<MeshLifecycleHandle>(createMeshLifecycle())
   const [meshStatus, setMeshStatus] = useState<'idle' | 'generating' | 'ready' | 'error'>('idle')
+  const [roiLocalMeshUiState, setRoiLocalMeshUiState] = useState<any>(() => getClinicalState().localMesh ?? { status: 'idle' })
   const canalFrameRef = useRef(0)
   const pendingCanalsRef = useRef<any>(null)
   const canalRevisionRef = useRef(0)
@@ -1207,6 +1220,11 @@ function VtkJsBoneWindowViewerInner({
       }, 240)
     }
   }, [scheduleRender])
+
+  useEffect(() => {
+    viewerVisibleRef.current = active
+    if (active) syncVtkLayout('viewer-reactivated', true)
+  }, [active, syncVtkLayout])
 
   const applyCanalOverlay = useCallback((canals: any, revision = 0) => {
     // A legacy on-disk state has revision 0. Once a live edit has arrived it
@@ -1446,8 +1464,14 @@ function VtkJsBoneWindowViewerInner({
   const meshMetricsRef = useRef<any>(null)
   const currentMeshNativeResultRef = useRef<any>(null)
   const currentRoiLocalMeshLayersRef = useRef<any[]>([])
+  const pendingLocalMeshAssetRef = useRef<any>(null)
 
   const triggerMeshExtraction = useCallback(async () => {
+    const localMesh = getClinicalState().localMesh
+    if (toolbarMode === 'mesh' && (localMesh?.status === 'queued' || localMesh?.status === 'running')) {
+      onStatusChange?.('局部牙根 Mesh 正在生成，请稍候。')
+      return
+    }
     const state = vtkRef.current
     if (!state || !state.volumeActor) return
     const imageData = state.imagingVolume.renderData
@@ -1766,7 +1790,7 @@ function VtkJsBoneWindowViewerInner({
       setMeshStatus('error')
       setMeshStatusText(`错误: ${err instanceof Error ? err.message : '未知'}`)
     }
-  }, [metalVisible, nativeVolumeHandleId, renderNow, scheduleRender, series?.id, series?.manufacturer, series?.nativeHandleId, toolbarMode])
+  }, [metalVisible, nativeVolumeHandleId, onStatusChange, renderNow, scheduleRender, series?.id, series?.manufacturer, series?.nativeHandleId, toolbarMode])
 
   const toggleMeshVisibility = useCallback(() => {
     const lm = meshLifecycleRef.current
@@ -2387,7 +2411,12 @@ function VtkJsBoneWindowViewerInner({
   const tryExtractRoiSubVolume = useCallback(() => {
     if (toolbarMode !== 'mesh') return
     const lm = getClinicalState().localMesh
-    if (!lm || lm.status !== 'running' || !lm.currentRequest) return
+    if (!lm || !lm.currentRequest) return
+    if (lm.status === 'queued') {
+      setRoiLocalMeshRunning(lm.currentRequest)
+      return
+    }
+    if (lm.status !== 'running') return
     const req = lm.currentRequest
     if (lastExtractedRoiRequestRef.current === req.requestId) return
     const imagingVolume = vtkRef.current?.imagingVolume
@@ -2398,6 +2427,7 @@ function VtkJsBoneWindowViewerInner({
       return
     }
     lastExtractedRoiRequestRef.current = req.requestId
+    setMeshStatusText('正在生成局部牙根 Mesh…')
     try {
       const sub = extractRoiSubVolume({
         roi: req.roi,
@@ -2560,6 +2590,14 @@ function VtkJsBoneWindowViewerInner({
   // Clean up ROI local actors + polyData cache on unmount
   useEffect(() => () => { clearRoiLocalMeshActors(); clearRoiLocalMeshPolyDataCache() }, [clearRoiLocalMeshActors])
 
+  useEffect(() => {
+    const sync = () => setRoiLocalMeshUiState(getClinicalState().localMesh ?? { status: 'idle' })
+    sync()
+    return subscribeClinicalState((state, changed) => {
+      if (changed.includes('localMesh')) setRoiLocalMeshUiState(state.localMesh ?? { status: 'idle' })
+    })
+  }, [])
+
   const collectCurrentNativeMesh = useCallback(() => {
     const fromNative = normalizeNativeMeshResult(currentMeshNativeResultRef.current)
     if (fromNative?.bone?.pointsBuffer) return fromNative
@@ -2679,6 +2717,9 @@ function VtkJsBoneWindowViewerInner({
         currentRoiLocalMeshLayersRef.current.push(layer)
       }
       ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lm.hideMesh(id))
+      // Isolation: mark the live-display path (tryDisplayRoiLocalMesh) as already
+      // handled so it won't re-render over these asset-loaded ROI actors.
+      lastDisplayedRoiLocalMeshRequestRef.current = getClinicalState().localMesh?.result?.requestId ?? '__asset_loaded__'
     }
 
     meshMetricsRef.current = nativeResult.metrics ?? null
@@ -2689,6 +2730,89 @@ function VtkJsBoneWindowViewerInner({
     state.ghostActor?.setVisibility(false)
     scheduleRender('mesh-asset-open')
   }, [airwayVisible, clearRoiLocalMeshActors, mandibleVisible, metalVisible, scheduleRender, teethVisible])
+
+  const mountStlAsset = useCallback((polyData: any, statusLabel = '已打开 STL') => {
+    const state = vtkRef.current
+    if (!state?.renderer || !polyData) throw new Error('STL 数据不完整')
+    const lm = meshLifecycleRef.current
+    ;['bone-surface', 'metal-implant', 'airway', 'mandible', 'teeth'].forEach((id: string) => lm.removeMesh(id, state.renderer))
+    clearRoiLocalMeshActors()
+    const result = createMeshActor(polyData, { preset: 'clinical', opacity: 0.92 })
+    lm.addMesh('bone-surface', result, state.renderer)
+    meshActorRef.current = result
+    metalActorRef.current = null
+    airwayActorRef.current = null
+    mandibleActorRef.current = null
+    teethActorRef.current = null
+    currentMeshNativeResultRef.current = null
+    currentRoiLocalMeshLayersRef.current = []
+    meshMetricsRef.current = { source: 'stl', triangleCount: result.stats?.triangles ?? 0 }
+    setMeshProgress(100)
+    setMeshStatus('ready')
+    setMeshStatusText(statusLabel)
+    state.volumeActor?.setVisibility(false)
+    state.ghostActor?.setVisibility(false)
+    state.renderer.resetCamera?.()
+    state.renderer.resetCameraClippingRange?.()
+    scheduleRender('stl-asset-open')
+  }, [clearRoiLocalMeshActors, scheduleRender])
+
+  const openLocalMeshAsset = useCallback(async (assetRequest: any) => {
+    const fsApi = (window as any).electronAPI?.fs
+    if (!fsApi) {
+      onStatusChange?.('本地素材库不可用，请在桌面端使用。')
+      return
+    }
+    if (!ready || !vtkRef.current?.renderer) {
+      pendingLocalMeshAssetRef.current = assetRequest
+      return
+    }
+    const assetId = assetRequest?.id || assetRequest?.assetId
+    setMeshStatus('generating')
+    setMeshProgress(20)
+    setMeshStatusText('正在打开本地 3D 素材…')
+    try {
+      const payload = assetId ? await loadLocalMeshAssetPayloadById(fsApi, assetId) : null
+      const asset = payload?.asset || assetRequest
+      if (payload?.nativeResult?.bone) {
+        setMeshProgress(75)
+        mountNativeMeshResult(payload.nativeResult, payload.roiLocalLayers || [], `已打开 Mesh：${asset?.title || '本地素材'}`)
+        onStatusChange?.('已从本地素材库打开 3D骨面 Mesh。')
+        return
+      }
+      const relativePath = asset?.relativePath || asset?.outputPath
+      if (!relativePath) throw new Error('素材缺少 STL 文件路径')
+      const appData = await fsApi.getAppDataPath()
+      const buffer = await fsApi.readFileBuffer(joinAppDataPath(appData, relativePath))
+      const reader = vtkSTLReader.newInstance()
+      reader.parseAsArrayBuffer(buffer)
+      const polyData = reader.getOutputData?.(0) || reader.getOutputData?.()
+      mountStlAsset(polyData, `已打开 STL：${asset?.title || asset?.fileName || '本地素材'}`)
+      onStatusChange?.('已从本地素材库打开 STL 模型。')
+    } catch (err) {
+      console.error('[Mesh Asset] local open failed:', err)
+      setMeshStatus('error')
+      setMeshStatusText(`打开失败: ${err instanceof Error ? err.message : '未知错误'}`)
+    }
+  }, [mountNativeMeshResult, mountStlAsset, onStatusChange, ready])
+
+  useEffect(() => {
+    if (toolbarMode !== 'mesh') return
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail
+      pendingLocalMeshAssetRef.current = detail
+      void openLocalMeshAsset(detail)
+    }
+    window.addEventListener('hhoyu:open-local-mesh-asset', handler)
+    return () => window.removeEventListener('hhoyu:open-local-mesh-asset', handler)
+  }, [openLocalMeshAsset, toolbarMode])
+
+  useEffect(() => {
+    if (toolbarMode !== 'mesh' || !ready || !pendingLocalMeshAssetRef.current) return
+    const pending = pendingLocalMeshAssetRef.current
+    pendingLocalMeshAssetRef.current = null
+    void openLocalMeshAsset(pending)
+  }, [openLocalMeshAsset, ready, toolbarMode])
 
   const openLatestMeshFromLibrary = useCallback(async () => {
     const fsApi = (window as any).electronAPI?.fs
@@ -2702,7 +2826,15 @@ function VtkJsBoneWindowViewerInner({
     setMeshStatusText('正在从本地素材库读取 Mesh…')
     try {
       const payload = await loadLatestLocalMeshAssetPayload(fsApi, seriesId)
-      if (!payload?.nativeResult?.bone) throw new Error('本地素材库里还没有可打开的 Mesh')
+      if (!payload?.nativeResult?.bone) {
+        // Empty library is not an error: fall soft back to idle so the hint overlay
+        // returns, and guide the user instead of showing a red "打开失败".
+        setMeshStatus('idle')
+        setMeshProgress(0)
+        setMeshStatusText('')
+        onStatusChange?.('本地素材库里还没有保存的 3D骨面 Mesh，请先生成并保存后再打开。')
+        return
+      }
       setMeshProgress(75)
       mountNativeMeshResult(payload.nativeResult, payload.roiLocalLayers || [], `已打开 Mesh：${payload.asset?.title || '本地素材'}`)
       onStatusChange?.('已从本地素材库打开 3D骨面 Mesh。')
@@ -4086,6 +4218,10 @@ function VtkJsBoneWindowViewerInner({
     return unmountOrchestrator
   }, [ready])
 
+  const roiLocalMeshStatus = roiLocalMeshUiState?.status ?? 'idle'
+  const roiLocalMeshBusy = toolbarMode === 'mesh' && (roiLocalMeshStatus === 'queued' || roiLocalMeshStatus === 'running')
+  const roiLocalMeshActive = roiLocalMeshBusy || (toolbarMode === 'mesh' && roiLocalMeshStatus === 'ready' && Boolean(roiLocalMeshUiState?.result))
+
   if (compact) {
     return (
       <div ref={shellRef} className="relative h-full min-h-0 overflow-hidden bg-black">
@@ -4155,7 +4291,7 @@ function VtkJsBoneWindowViewerInner({
             {toolbarMode === 'mesh' && (
               <button
                 type="button"
-                disabled={!ready || meshStatus === 'generating'}
+                disabled={!ready || meshStatus === 'generating' || roiLocalMeshBusy}
                 onClick={openLatestMeshFromLibrary}
                 className="h-8 rounded-[10px] border border-teal-500/70 bg-teal-600/90 px-4 text-[13px] font-medium text-white transition-colors hover:bg-teal-500 disabled:opacity-40"
               >
@@ -4693,10 +4829,31 @@ function VtkJsBoneWindowViewerInner({
       </div>
       )}
       {/* ── Auto-generated mesh loading overlay (3D骨面 mode) ── */}
-      {toolbarMode === 'mesh' && meshStatus === 'idle' && ready && (
+      {roiLocalMeshBusy && ready && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/85">
-          <div className="flex flex-col items-center gap-3">
-            <span className="text-sm text-gray-400">暂无 3D 骨面，点击下方「生成3D骨面」按钮</span>
+          <div className="flex min-w-[280px] flex-col items-center gap-3">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-teal-500 border-t-transparent" />
+            <span className="text-sm text-teal-300">
+              {roiLocalMeshStatus === 'queued' ? '正在切换到 3D骨面…' : '正在生成局部牙根 Mesh…'}
+            </span>
+            <span className="max-w-[280px] text-center text-[11px] leading-snug text-gray-500">
+              将只处理当前局部观察 ROI，不会触发全颌 3D骨面生成。
+            </span>
+          </div>
+        </div>
+      )}
+      {toolbarMode === 'mesh' && meshStatus === 'idle' && ready && !roiLocalMeshActive && (
+        <div className="pointer-events-none absolute inset-0 z-[5] flex items-center justify-center bg-black/85">
+          <div className="pointer-events-auto flex flex-col items-center gap-3">
+            <span className="text-sm text-gray-400">暂无 3D 骨面，点击左上「打开 Mesh」从本地素材库读取</span>
+            <button
+              type="button"
+              onClick={triggerMeshExtraction}
+              className="rounded-xl border border-violet-500/60 bg-violet-700/80 px-4 py-2 text-sm font-medium text-white shadow-lg transition hover:bg-violet-600"
+            >
+              就地生成 3D 骨面
+            </button>
+            <span className="text-[11px] text-gray-500">库里没有已保存的 Mesh 时，可直接在此生成</span>
           </div>
         </div>
       )}

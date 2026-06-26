@@ -251,6 +251,29 @@ export default function DesktopDicomPage() {
   const series = result?.series || []
   const selectedSeries = series[selectedSeriesIndex] || null
   const metadata = selectedSeries?.metadata || null
+
+  useEffect(() => {
+    let raw = ''
+    try { raw = sessionStorage.getItem('hhoyu:pending-local-mesh-asset') || '' } catch {}
+    if (!raw) return
+    let pending = null
+    try { pending = JSON.parse(raw) } catch { pending = null }
+    if (!pending?.id && !pending?.assetId) {
+      try { sessionStorage.removeItem('hhoyu:pending-local-mesh-asset') } catch {}
+      return
+    }
+    if (!selectedSeries?.slices?.length) {
+      toast('请先打开该病例的 DICOM 序列，再从素材库打开 Mesh/STL。', 'warning')
+      return
+    }
+    try { sessionStorage.removeItem('hhoyu:pending-local-mesh-asset') } catch {}
+    setViewerMode('mesh3d')
+    setVolumeStatus('正在从本地素材库打开 3D 素材...')
+    const dispatchOpen = () => window.dispatchEvent(new CustomEvent('hhoyu:open-local-mesh-asset', { detail: pending }))
+    window.setTimeout(dispatchOpen, 300)
+    window.setTimeout(dispatchOpen, 1100)
+  }, [selectedSeries?.id, selectedSeries?.slices?.length, toast])
+
   const renderPatientPicker = () => patientGroups.length > 1 ? (
     <section className="border-b border-gray-200 p-4 dark:border-gray-800">
       <h2 className="text-sm font-bold text-gray-900 dark:text-gray-100">选择患者 / 检查</h2>

@@ -3,3 +3,4 @@
 // (These same modules are also imported by VtkNativeMeshExtractor.ts.)
 declare module '@kitware/vtk.js/Filters/General/ImageMarchingCubes';
 declare module '@kitware/vtk.js/Filters/General/WindowedSincPolyDataFilter';
+declare module '@kitware/vtk.js/IO/Geometry/STLReader';

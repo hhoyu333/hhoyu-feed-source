@@ -12,6 +12,7 @@ type Props = {
   onCaptureReady?: (capture: null | ((options?: { format?: 'png' | 'webp'; aspectRatio?: '16:9' }) => Promise<Blob>)) => void
   onRequestCapture?: (options?: { format?: 'png' | 'webp'; aspectRatio?: '16:9' }) => void | Promise<void>
   compact?: boolean
+  active?: boolean
   toolbarMode?: 'volume' | 'mesh'
 }
 

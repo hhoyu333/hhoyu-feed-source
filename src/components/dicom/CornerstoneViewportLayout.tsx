@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DicomViewer2D from './DicomViewer2D.jsx'
 import CornerstoneDicomViewer from './CornerstoneDicomViewer.tsx'
 import CornerstoneClippingVolumeViewer from './CornerstoneClippingVolumeViewer.tsx'
@@ -7,7 +7,7 @@ import VtkJsBoneWindowViewer from './VtkJsBoneWindowViewer.tsx'
 import { createContextRegistry } from '../../../packages/imaging-engine/src/rendering/render-context-manager'
 import { dispatch, on, type ImagingEvent } from '../../imaging/event-bus/imaging-event-bus'
 import { installRoiLocalMeshOrchestrator, uninstallRoiLocalMeshOrchestrator } from '../../imaging/mesh/roiLocalMeshOrchestrator'
-import { getClinicalState, clearRoiLocalMesh } from '../../imaging/state/clinicalState'
+import { getClinicalState, clearRoiLocalMesh, resetClinicalState } from '../../imaging/state/clinicalState'
 
 export type ViewerMode = 'cornerstoneStack' | 'volumeClipping' | 'panoramic' | 'mesh3d'
 
@@ -38,6 +38,23 @@ const WINDOW_PRESETS = {
   full:    { label: '全范围' }, // special: reset to full range
 }
 
+function createImagingWorkflowKey(series: any): string {
+  if (!series) return 'no-series'
+  const metadata = series.metadata || {}
+  const firstSlice = series.slices?.[0] || {}
+  const lastSlice = series.slices?.[series.slices.length - 1] || {}
+  return [
+    series.id || metadata.seriesInstanceUid || 'unknown-series',
+    metadata.patientId || '',
+    metadata.patientName || '',
+    metadata.studyDate || '',
+    series.nativeRenderHandleId || series.nativeHandleId || '',
+    series.sliceCount || series.slices?.length || 0,
+    firstSlice.filePath || firstSlice.fileUrl || firstSlice.fileId || '',
+    lastSlice.filePath || lastSlice.fileUrl || lastSlice.fileId || '',
+  ].join('|')
+}
+
 export default function CornerstoneViewportLayout({
   series,
   sliceIndex,
@@ -56,10 +73,32 @@ export default function CornerstoneViewportLayout({
   const [resetToken, setResetToken] = useState(0)
   const viewportAPI = useRef<{ applyPreset: (c: number, w: number) => void; getVOI: () => { center: number; width: number } | null } | null>(null)
   const [wlInfo, setWlInfo] = useState<{ center: number; width: number } | null>(null)
+  const workflowKey = useMemo(() => createImagingWorkflowKey(series), [series])
+  const [mounted3dModes, setMounted3dModes] = useState<Record<'volumeClipping' | 'mesh3d', boolean>>({
+    volumeClipping: mode === 'volumeClipping',
+    mesh3d: mode === 'mesh3d',
+  })
+  const noopCaptureReady = useCallback(() => {}, [])
+  const isVolumeClippingActive = mode === 'volumeClipping'
+  const isMesh3dActive = mode === 'mesh3d'
 
   // ── RenderContextManager integration ──
   const contextRegistryRef = useRef(createContextRegistry())
   const contextIdRef = useRef(`cornerstone-mpr-${Date.now()}`)
+
+  useEffect(() => {
+    resetClinicalState()
+    setMounted3dModes({
+      volumeClipping: mode === 'volumeClipping',
+      mesh3d: mode === 'mesh3d',
+    })
+  }, [workflowKey])
+
+  useEffect(() => {
+    if (mode === 'volumeClipping' || mode === 'mesh3d') {
+      setMounted3dModes(prev => prev[mode] ? prev : { ...prev, [mode]: true })
+    }
+  }, [mode])
 
   // Register canvases into RenderContextManager when they appear
   useEffect(() => {
@@ -254,53 +293,67 @@ export default function CornerstoneViewportLayout({
       )}
 
       <div ref={stageRef} className="flex-1 min-h-0 flex flex-col">
-        {mode === 'cornerstoneStack' ? (
-          <>
-            <CornerstoneToolbar
-              activeTool={activeTool}
-              disabled={!series?.slices?.length}
-              onSelectTool={tool => setActiveTool(tool as typeof activeTool)}
-              onReset={() => setResetToken(value => value + 1)}
-            />
-            <CornerstoneDicomViewer
+        <div className={mode === 'cornerstoneStack' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+          {mode === 'cornerstoneStack' ? (
+            <>
+              <CornerstoneToolbar
+                activeTool={activeTool}
+                disabled={!series?.slices?.length}
+                onSelectTool={tool => setActiveTool(tool as typeof activeTool)}
+                onReset={() => setResetToken(value => value + 1)}
+              />
+              <CornerstoneDicomViewer
+                series={series}
+                sliceIndex={sliceIndex}
+                activeTool={activeTool}
+                resetToken={resetToken}
+                onSliceChange={onSliceChange}
+                onError={handleError}
+                annotations={annotations}
+                onAnnotationsChange={onAnnotationsChange}
+                onViewportAPI={handleViewportAPI}
+              />
+            </>
+          ) : null}
+        </div>
+
+        {mounted3dModes.volumeClipping ? (
+          <div key={`volumeClipping-${workflowKey}`} className={isVolumeClippingActive ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            <CornerstoneClippingVolumeViewer
               series={series}
-              sliceIndex={sliceIndex}
-              activeTool={activeTool}
-              resetToken={resetToken}
-              onSliceChange={onSliceChange}
-              onError={handleError}
-              annotations={annotations}
-              onAnnotationsChange={onAnnotationsChange}
-              onViewportAPI={handleViewportAPI}
+              onStatusChange={onVolumeStatusChange}
+              onError={onFallback}
+              onCaptureReady={isVolumeClippingActive ? onCaptureReady : noopCaptureReady}
+              onRequestCapture={onRequestCapture}
+              active={isVolumeClippingActive}
+              toolbarMode="volume"
             />
-          </>
-        ) : mode === 'volumeClipping' ? (
-          <CornerstoneClippingVolumeViewer
-            series={series}
-            onStatusChange={onVolumeStatusChange}
-            onError={onFallback}
-            onCaptureReady={onCaptureReady}
-            onRequestCapture={onRequestCapture}
-            toolbarMode="volume"
-          />
-        ) : mode === 'mesh3d' ? (
-          <VtkJsBoneWindowViewer
-            series={series}
-            onStatusChange={onVolumeStatusChange}
-            onError={onFallback}
-            onCaptureReady={onCaptureReady}
-            onRequestCapture={onRequestCapture}
-            toolbarMode="mesh"
-          />
-        ) : mode === 'panoramic' ? (
+          </div>
+        ) : null}
+
+        {mounted3dModes.mesh3d ? (
+          <div key={`mesh3d-${workflowKey}`} className={isMesh3dActive ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            <VtkJsBoneWindowViewer
+              series={series}
+              onStatusChange={onVolumeStatusChange}
+              onError={onFallback}
+              onCaptureReady={isMesh3dActive ? onCaptureReady : noopCaptureReady}
+              onRequestCapture={onRequestCapture}
+              active={isMesh3dActive}
+              toolbarMode="mesh"
+            />
+          </div>
+        ) : null}
+
+        {mode === 'panoramic' ? (
           <PanoramicViewer
             series={series}
             onStatusChange={onVolumeStatusChange}
             onError={onFallback}
           />
-        ) : (
+        ) : mode !== 'cornerstoneStack' && mode !== 'volumeClipping' && mode !== 'mesh3d' ? (
           <DicomViewer2D series={series} sliceIndex={sliceIndex} onSliceChange={onSliceChange} />
-        )}
+        ) : null}
       </div>
     </section>
   )
