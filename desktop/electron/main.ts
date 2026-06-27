@@ -5,6 +5,7 @@ import { registerIpcHandlers } from './ipc'
 import { buildMenu } from './menu'
 import { installDesktopLogger } from './logger'
 import { bootstrap } from './bootstrap'
+import { startBundledRendererServer } from './bundled-renderer-server'
 
 // Keep clinical/user data in the existing userData directory
 const chromiumSessionDir = path.join(app.getPath('temp'), 'HHOYU-Electron-Session')
@@ -35,32 +36,30 @@ function getServerUrl(): string {
 }
 
 const IS_DEV = !app.isPackaged
-const RENDERER_URL = getServerUrl()
-const RENDERER_ORIGIN = new URL(RENDERER_URL).origin
+const SERVER_URL = getServerUrl()
+let rendererUrl = IS_DEV ? SERVER_URL : ''
+let rendererOrigin = IS_DEV ? new URL(SERVER_URL).origin : ''
+let closeBundledRendererServer: (() => Promise<void>) | null = null
 
 function isAllowedRendererNavigation(url: string): boolean {
   try {
     const parsed = new URL(url)
-    // Production: only the configured renderer origin.
+    // Production: only the local bundled renderer origin.
     // Dev: additionally allow data:text/html for the error page shown on fail-to-load.
-    if (parsed.origin === RENDERER_ORIGIN) return true
+    if (parsed.origin === rendererOrigin) return true
     if (IS_DEV && parsed.protocol === 'data:' && parsed.pathname.startsWith('text/html')) return true
     return false
   } catch { return false }
 }
 
-function loadBundledRenderer(window: BrowserWindow): Promise<void> {
-  return window.loadFile(path.join(process.resourcesPath, 'renderer', 'index.html'))
-}
-
 function buildLoadErrorPage(errorDescription: string): string {
-  const retryUrl = RENDERER_URL.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>HHOYU Dental Imaging</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0a0a;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{width:min(560px,calc(100vw-48px));padding:28px;border:1px solid #374151;border-radius:16px;background:#111827}h1{margin:0 0 12px;font-size:20px}p{margin:8px 0;color:#9ca3af;line-height:1.6}code{color:#93c5fd;word-break:break-all}button{margin-top:16px;padding:10px 16px;border:0;border-radius:8px;background:#2563eb;color:white;cursor:pointer}</style></head><body><main><h1>无法连接影像云服务</h1><p>桌面端未能加载工作区，请检查网络或服务器配置。</p><p>当前地址：<code>${RENDERER_URL}</code></p><p>错误信息：<code>${errorDescription}</code></p><button onclick="location.href='${retryUrl}'">重新连接</button></main></body></html>`
+  const retryUrl = rendererUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>HHOYU Dental Imaging</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0a0a;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{width:min(560px,calc(100vw-48px));padding:28px;border:1px solid #374151;border-radius:16px;background:#111827}h1{margin:0 0 12px;font-size:20px}p{margin:8px 0;color:#9ca3af;line-height:1.6}code{color:#93c5fd;word-break:break-all}button{margin-top:16px;padding:10px 16px;border:0;border-radius:8px;background:#2563eb;color:white;cursor:pointer}</style></head><body><main><h1>无法连接影像工作区</h1><p>桌面端未能加载本地工作区，请重启客户端。</p><p>当前地址：<code>${retryUrl}</code></p><p>错误信息：<code>${errorDescription}</code></p><button onclick="location.href='${retryUrl}'">重新连接</button></main></body></html>`
 }
 
 if (IS_DEV) {
   app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
-    if (url.startsWith(RENDERER_URL)) { event.preventDefault(); callback(true); return }
+    if (url.startsWith(SERVER_URL)) { event.preventDefault(); callback(true); return }
     callback(false)
   })
 }
@@ -123,12 +122,11 @@ function createWindow(): BrowserWindow {
 
   mainWindow.webContents.on('did-fail-load', (_event, _errorCode, errorDescription, _validatedURL, isMainFrame) => {
     if (!isMainFrame) return
-    if (!IS_DEV) { loadBundledRenderer(mainWindow!).catch(err => console.error('[Desktop] Failed to load bundled renderer:', err.message)); return }
     mainWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildLoadErrorPage(errorDescription))}`)
   })
 
-  mainWindow.loadURL(RENDERER_URL).catch(error => {
-    console.error(`[Desktop] Failed to load ${RENDERER_URL}:`, error.message)
+  mainWindow.loadURL(rendererUrl).catch(error => {
+    console.error(`[Desktop] Failed to load ${rendererUrl}:`, error.message)
   })
 
   mainWindow.on('closed', () => { mainWindow = null })
@@ -138,8 +136,16 @@ function createWindow(): BrowserWindow {
 
 // ── App lifecycle ──
 app.whenReady().then(async () => {
+  if (!IS_DEV) {
+    const renderer = await startBundledRendererServer(path.join(process.resourcesPath, 'renderer'), SERVER_URL)
+    rendererUrl = renderer.url
+    rendererOrigin = new URL(rendererUrl).origin
+    closeBundledRendererServer = renderer.close
+    console.log(`[Desktop] Bundled renderer listening at ${rendererUrl}; proxy target ${SERVER_URL}`)
+  }
+
   // Register IPC before bootstrap so engine-bridge can accept health checks
-  registerIpcHandlers(RENDERER_ORIGIN)
+  registerIpcHandlers(rendererOrigin)
 
   // Bootstrap: start engine worker, verify health, then create window
   const result = await bootstrap(createWindow)
@@ -157,6 +163,10 @@ app.on('window-all-closed', () => {
 })
 
 app.on('quit', () => {
+  if (closeBundledRendererServer) {
+    void closeBundledRendererServer().catch(() => {})
+  }
+
   // Stop the engine heartbeat on quit
   const { stopHeartbeat, stopEngine } = require('./bootstrap')
   stopHeartbeat()
