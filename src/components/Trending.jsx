@@ -223,7 +223,7 @@ function Trending({ following, onFollow, searchQuery, onSearchChange, onSearch, 
                       </div>
                     </div>
                     <div className="px-5 pb-5 pt-2">
-                      <a href="/downloads/HHOYU-Dental-Imaging-win-x64.zip"
+                      <a href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
                         className="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl bg-blue-500 hover:bg-blue-600 text-white text-sm font-bold transition-colors">
                         <span>⬇</span> 下载 Windows 桌面客户端 Beta
                       </a>

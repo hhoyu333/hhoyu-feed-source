@@ -15,6 +15,7 @@ extraResources:
     to: renderer
     filter:
       - "**/*"
+      - "!downloads/**"
 
 mac:
   category: public.app-category.medical
