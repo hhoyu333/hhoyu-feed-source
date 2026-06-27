@@ -6,6 +6,8 @@ directories:
   output: release
   buildResources: resources
 
+afterPack: scripts/after-pack-win-icon.cjs
+
 files:
   - dist/**/*
   - package.json
@@ -42,10 +44,9 @@ mac:
         - "vtk_render_server"
 
 win:
-  icon: resources/icon.png
-  # Enable after the Windows code-signing certificate is configured.
-  # Keeping this off also avoids requiring Developer Mode merely to unpack
-  # electron-builder's signing helper on Windows build machines.
+  icon: resources/icon.ico
+  # Resource editing is handled by afterPack to avoid winCodeSign symlink
+  # extraction failures on Windows machines without Developer Mode/admin rights.
   signAndEditExecutable: false
   target:
     - target: nsis
@@ -68,6 +69,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
 
 publish:
   provider: generic
