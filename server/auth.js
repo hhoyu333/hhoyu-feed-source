@@ -81,6 +81,8 @@ async function register({ username, password, displayName, role, phone, province
   ).run(username, hash, displayName || username, allowedRole, userType || 'tech', phone, province || '', city || '', inviterId)
   
   const user = { id: info.lastInsertRowid, username, displayName: displayName || username, role: allowedRole }
+  // ⭐ 注册成功，消费验证码
+  smsService.consumeVerification(phone)
   const token = generateToken(user)
   return { user, token }
 }

@@ -214,8 +214,15 @@ async function verifyCode(phone, code) {
   if (record.code !== code) {
     return { error: `验证码错误，还剩 ${MAX_VERIFY_ATTEMPTS - record.attempts} 次机会` }
   }
-  verificationCodes.delete(phone)
+  // ⭐ 验证成功但不删除 — 标记 verified，留给注册流程二次校验后消费
+  record.verified = true
+  record.expiresAt = Date.now() + CODE_EXPIRY_MS  // ⭐ 刷新窗口：验证通过后给完整5分钟完成注册
   return { success: true, verified: true }
+}
+
+// ⭐ 注册成功后消费验证码（真正删除）
+function consumeVerification(phone) {
+  verificationCodes.delete(phone)
 }
 
 // ── 管理面板用 ──
@@ -240,6 +247,7 @@ function getAllCodes() {
 module.exports = {
   sendVerificationCode,
   verifyCode,
+  consumeVerification,
   isValidPhone,
   getAllCodes,
 }
