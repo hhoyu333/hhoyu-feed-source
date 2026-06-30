@@ -247,7 +247,7 @@ module.exports = function messagesRoutes(app, deps = {}) {
     res.json(messages)
   })
 
-  // Send message (REST fallback)
+  // Send message (REST fallback — now creates proper IM message)
   app.post('/api/messages', authRequired, verifiedRequired, contentFilter, (req, res) => {
     const { receiverId, content } = req.body
     if (!receiverId || !content || !content.trim()) return res.status(400).json({ error: '接收者和内容不能为空' })
@@ -257,9 +257,34 @@ module.exports = function messagesRoutes(app, deps = {}) {
     const receiver = db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').get(receiverId)
     if (!receiver) return res.status(404).json({ error: '用户不存在' })
 
-    const info = db.prepare(
-      'INSERT INTO messages (sender_id, receiver_id, content) VALUES (?, ?, ?)'
-    ).run(req.user.id, receiverId, content.trim())
+    const bodyText = content.trim()
+
+    // Find or create IM conversation for backward-compatibility
+    let conv = db.prepare(`
+      SELECT c.id FROM conversations c
+      INNER JOIN conversation_members cm1 ON c.id = cm1.conversation_id AND cm1.user_id = ? AND cm1.left_at IS NULL
+      INNER JOIN conversation_members cm2 ON c.id = cm2.conversation_id AND cm2.user_id = ? AND cm2.left_at IS NULL
+      WHERE c.type = 'direct' LIMIT 1
+    `).get(req.user.id, receiverId)
+
+    const info = db.transaction(() => {
+      if (!conv) {
+        const convResult = db.prepare('INSERT INTO conversations (type, created_by_id) VALUES (?, ?)').run('direct', req.user.id)
+        const convId = convResult.lastInsertRowid
+        db.prepare('INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)').run(convId, req.user.id, 'owner')
+        db.prepare('INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)').run(convId, receiverId, 'owner')
+        conv = { id: convId }
+      }
+
+      const msgInfo = db.prepare(
+        'INSERT INTO messages (conversation_id, sender_id, receiver_id, type, body, content, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(conv.id, req.user.id, receiverId, 'text', bodyText, bodyText, 'sent')
+
+      db.prepare(`UPDATE conversations SET last_message_id = ?, last_message_at = datetime('now','localtime'), updated_at = datetime('now','localtime') WHERE id = ?`)
+        .run(msgInfo.lastInsertRowid, conv.id)
+
+      return msgInfo
+    })()
 
     const message = db.prepare(`
       SELECT m.*, s.display_name as sender_name, s.username as sender_username, s.avatar as sender_avatar
@@ -267,7 +292,7 @@ module.exports = function messagesRoutes(app, deps = {}) {
       WHERE m.id = ?
     `).get(info.lastInsertRowid)
 
-    broadcastToUser(receiverId, { type: 'new_message', message })
+    broadcastToUser(receiverId, { type: 'message:new', message })
 
     res.json(message)
   })
@@ -327,11 +352,37 @@ module.exports = function messagesRoutes(app, deps = {}) {
 
       const mediaUrl = `/api/messages/media/${path.basename(mediaPath)}`
       const posterUrl = posterPath ? `/api/messages/media/${path.basename(posterPath)}` : ''
-      const info = db.prepare(
-        'INSERT INTO messages (sender_id, receiver_id, content, media_url, media_type, media_poster_url) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(req.user.id, receiverId, content, mediaUrl, mediaType, posterUrl)
+
+      // Find or create IM conversation
+      let conv = db.prepare(`
+        SELECT c.id FROM conversations c
+        INNER JOIN conversation_members cm1 ON c.id = cm1.conversation_id AND cm1.user_id = ? AND cm1.left_at IS NULL
+        INNER JOIN conversation_members cm2 ON c.id = cm2.conversation_id AND cm2.user_id = ? AND cm2.left_at IS NULL
+        WHERE c.type = 'direct' LIMIT 1
+      `).get(req.user.id, receiverId)
+
+      const info = db.transaction(() => {
+        if (!conv) {
+          const convResult = db.prepare('INSERT INTO conversations (type, created_by_id) VALUES (?, ?)').run('direct', req.user.id)
+          const convId = convResult.lastInsertRowid
+          db.prepare('INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)').run(convId, req.user.id, 'owner')
+          db.prepare('INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)').run(convId, receiverId, 'owner')
+          conv = { id: convId }
+        }
+
+        const msgInfo = db.prepare(
+          'INSERT INTO messages (conversation_id, sender_id, receiver_id, type, body, content, media_url, media_type, media_poster_url, payload, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run(conv.id, req.user.id, receiverId, mediaType, content, content, mediaUrl, mediaType, posterUrl,
+          JSON.stringify({ url: mediaUrl, thumbnailUrl: posterUrl, fileName: path.basename(mediaPath), fileType: mediaType === 'image' ? 'image/*' : 'video/*' }),
+          'sent')
+
+        db.prepare(`UPDATE conversations SET last_message_id = ?, last_message_at = datetime('now','localtime'), updated_at = datetime('now','localtime') WHERE id = ?`)
+          .run(msgInfo.lastInsertRowid, conv.id)
+
+        return msgInfo
+      })()
       const message = getMessage(info.lastInsertRowid)
-      broadcastToUser(receiverId, { type: 'new_message', message })
+      broadcastToUser(receiverId, { type: 'message:new', message })
       res.json(message)
     } catch (error) {
       cleanupFiles([mediaFile, posterFile].filter(Boolean))

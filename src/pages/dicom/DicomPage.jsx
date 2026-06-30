@@ -9,15 +9,24 @@ function DesktopDownloadNotice() {
         <p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-600">HHOYU Dental Imaging</p>
         <h1 className="mt-4 text-2xl font-bold text-gray-900 dark:text-white">CBCT 影像工作区仅在桌面端提供</h1>
         <p className="mt-4 text-sm leading-7 text-gray-500 dark:text-gray-400">
-          浏览器不会加载、解析或计算 DICOM / CBCT 影像。请下载 Windows 桌面端，使用本机原生影像引擎完成浏览、MPR、三维重建和牙弓 CPR。
+          浏览器不会加载、解析或计算 DICOM / CBCT 影像。请下载桌面端，使用本机原生影像引擎完成浏览、MPR、三维重建和牙弓 CPR。
         </p>
-        <a
-          href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
-          download
-          className="mt-8 inline-flex h-11 items-center justify-center rounded-full bg-blue-600 px-6 text-sm font-bold text-white hover:bg-blue-700"
-        >
-          下载 Windows 桌面端
-        </a>
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <a
+            href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
+            download
+            className="inline-flex h-11 items-center justify-center rounded-full bg-blue-600 px-6 text-sm font-bold text-white hover:bg-blue-700"
+          >
+            <span>🪟</span> 下载 Windows 桌面端
+          </a>
+          <a
+            href="/downloads/HHOYU-Dental-Imaging-mac-arm64.dmg"
+            download
+            className="inline-flex h-11 items-center justify-center rounded-full bg-gray-800 px-6 text-sm font-bold text-white hover:bg-gray-900 dark:bg-gray-200 dark:text-gray-900 dark:hover:bg-gray-300"
+          >
+            <span>🍎</span> 下载 Mac 桌面端
+          </a>
+        </div>
       </div>
     </div>
   )

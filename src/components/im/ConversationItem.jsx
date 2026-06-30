@@ -15,7 +15,7 @@ function getMessagePreview(message) {
   }
   if (message.type === 'imaging_case_card') return '[医学影像卡片]'
   if (message.type === 'material_asset') return '[素材]'
-  return message.body || '开始聊天'
+  return message.body || message.content || '开始聊天'
 }
 
 function formatTime(ts) {

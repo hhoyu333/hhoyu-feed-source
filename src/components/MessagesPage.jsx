@@ -296,12 +296,19 @@ export default function MessagesPage({ onUserClick, startChatWithUser, onChatSta
         } else if (data.type === 'typing:start') { setTypingUserId(data.userId)
         } else if (data.type === 'typing:stop') { setTypingUserId(null)
         } else if (data.type === 'new_message') {
-          if (selectedUser && (data.message.sender_id === selectedUser.id || data.message.sender_id === user?.id))
-            setMessages(prev => [...prev, data.message])
+          // Normalize: old API messages may have content but no body
+          const msg = data.message.content && !data.message.body
+            ? { ...data.message, body: data.message.content }
+            : data.message
+          if (selectedUser && (msg.sender_id === selectedUser.id || msg.sender_id === user?.id))
+            setMessages(prev => [...prev, msg])
           loadConversations()
         } else if (data.type === 'message_sent') {
-          if (selectedUser && data.message.receiver_id === selectedUser.id)
-            setMessages(prev => [...prev, data.message])
+          const msg = data.message.content && !data.message.body
+            ? { ...data.message, body: data.message.content }
+            : data.message
+          if (selectedUser && msg.receiver_id === selectedUser.id)
+            setMessages(prev => [...prev, msg])
           loadConversations()
         } else if (data.type === 'new_notification') {
           window.dispatchEvent(new CustomEvent('new-notification'))
@@ -640,7 +647,7 @@ export default function MessagesPage({ onUserClick, startChatWithUser, onChatSta
                             isMine ? 'bg-green-200/50 text-green-900' : 'bg-gray-200 text-gray-600'
                           }`}>
                             <span className="font-medium">↩ {repliedMsg.sender_name || '用户'}</span>
-                            <span className="ml-1">{(repliedMsg.body || '').slice(0, 30)}</span>
+                            <span className="ml-1">{(repliedMsg.body || repliedMsg.content || '').slice(0, 30)}</span>
                           </div>
                         )}
 
@@ -657,6 +664,12 @@ export default function MessagesPage({ onUserClick, startChatWithUser, onChatSta
                           {msg.type === 'video' && msg.payload?.url && (
                             <video src={msg.payload.url} controls className="block max-h-60 w-full" />
                           )}
+                          {msg.type === 'video' && !msg.payload?.url && msg.media_url && (
+                            <video src={msg.media_url} controls className="block max-h-60 w-full" />
+                          )}
+                          {msg.media_type === 'video' && msg.media_url && msg.type !== 'video' && (
+                            <video src={msg.media_url} controls className="block max-h-60 w-full" />
+                          )}
                           {msg.media_type === 'image' && msg.media_url && (
                             <img src={msg.media_url} alt="图片" className="block max-h-60 w-full object-cover" loading="lazy" />
                           )}
@@ -664,6 +677,7 @@ export default function MessagesPage({ onUserClick, startChatWithUser, onChatSta
                             <MaterialMessageCard message={msg} isMine={isMine} ffs={formatFileSize} />
                           )}
                           {msg.body && msg.type !== 'file' && <p className="px-3 py-1.5">{msg.body}</p>}
+                          {!msg.body && msg.content && msg.type !== 'file' && <p className="px-3 py-1.5">{msg.content}</p>}
                           {msg.type === 'imaging_case_card' && (
                             <div><CaseImagingCard payload={msg.payload} /></div>
                           )}

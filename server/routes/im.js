@@ -171,7 +171,14 @@ function handleWsMessage(ws, data) {
 
 function handleSendMessage(ws, data) {
   const senderId = ws._userId
-  const { conversationId, type, body, payload, clientMessageId, replyToMessageId } = data
+  // data.type is the WS event name ('message_send'), NOT the message content type.
+  // Default to 'text' for WS-sent messages (frontend sends only text via WS right now).
+  const conversationId = data.conversationId
+  const type = 'text'
+  const body = data.body || ''
+  const payload = data.payload
+  const clientMessageId = data.clientMessageId
+  const replyToMessageId = data.replyToMessageId
 
   if (!conversationId || !type) {
     ws.send(JSON.stringify({ type: 'error', message: '缺少必要参数' }))
@@ -424,6 +431,10 @@ function setupRoutes(app) {
       db.prepare(`UPDATE message_receipts SET read_at = datetime('now','localtime')
         WHERE message_id <= ? AND user_id = ? AND read_at IS NULL`).run(messageId, userId)
     }
+
+    // Also update legacy is_read flag for sidebar unread badge compatibility
+    db.prepare('UPDATE messages SET is_read = 1 WHERE conversation_id = ? AND receiver_id = ? AND is_read = 0')
+      .run(convId, userId)
 
     res.json({ success: true })
   })

@@ -632,9 +632,8 @@ app.use((req, res, next) => {
   } catch {}
   next()
 })
-
 // ── Download protection: require login for desktop client downloads ──
-app.use('/downloads', authReq)
+app.use('/downloads', authReq, express.static(path.join(__dirname, 'downloads')))
 
 app.use(express.static(distDir, {
   index: false,

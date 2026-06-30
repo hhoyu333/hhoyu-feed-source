@@ -861,16 +861,27 @@ export default function DesktopDicomPage() {
         </div>
         <div className="flex items-center gap-2">
           {!isElectron && (
-            <a
-              href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
-              download
-              className="h-9 px-3 rounded-full bg-blue-600 hover:bg-blue-700 text-xs font-bold text-white inline-flex items-center gap-1.5"
-              title="下载 Windows 桌面版 (110 MB)"
-            >
-              <span>⬇</span>
-              <span className="hidden sm:inline">下载 Windows 桌面版</span>
-              <span className="sm:hidden">下载客户端</span>
-            </a>
+            <>
+              <a
+                href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
+                download
+                className="h-9 px-3 rounded-full bg-blue-600 hover:bg-blue-700 text-xs font-bold text-white inline-flex items-center gap-1.5"
+                title="下载 Windows 桌面版 (95 MB)"
+              >
+                <span>⬇</span>
+                <span className="hidden sm:inline">下载 Windows 桌面版</span>
+                <span className="sm:hidden">下载客户端</span>
+              </a>
+              <a
+                href="/downloads/HHOYU-Dental-Imaging-mac-arm64.dmg"
+                download
+                className="h-9 px-3 rounded-full bg-gray-800 hover:bg-gray-900 text-xs font-bold text-white inline-flex items-center gap-1.5 dark:bg-gray-200 dark:text-gray-900 dark:hover:bg-gray-300"
+                title="下载 Mac 桌面版 (111 MB)"
+              >
+                <span>🍎</span>
+                <span className="hidden sm:inline">下载 Mac 桌面版</span>
+              </a>
+            </>
           )}
           {localHandleId && (<>
             <button type="button" disabled={!selectedSeries?.nativeRenderHandleId} onClick={() => setShowNativeVtk(true)}

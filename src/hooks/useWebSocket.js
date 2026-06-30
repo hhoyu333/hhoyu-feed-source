@@ -56,7 +56,7 @@ export function useWebSocket({ onNotification, onMessage, onConnect, onDisconnec
         const data = JSON.parse(event.data)
         const h = handlersRef.current
         if (data.type === 'new_notification') h.onNotification?.()
-        else if (data.type === 'new_message') h.onMessage?.(data)
+        else if (data.type === 'new_message' || data.type === 'message:new') h.onMessage?.(data)
       } catch { /* ignore malformed messages */ }
     }
 

@@ -850,18 +850,25 @@ export default function CreatorPage({ onLogin, onOpenDicom }) {
                 <p className="mt-2 text-xs leading-relaxed text-blue-700 dark:text-blue-200">
                   浏览器端只保留入口提示，不接收 CBCT / DICOM 原始文件。请下载 HHOYU Dental Imaging Client，在本机完成解析、MPR、3D 查看、全景/植入和沟通截图。
                 </p>
-                <a
-                  href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
-                  download
-                  className="mt-4 inline-flex h-10 items-center rounded-full bg-blue-600 px-4 text-xs font-bold text-white transition-colors hover:bg-blue-700"
-                >
-                  下载 Windows 桌面客户端 Beta
-                </a>
+                <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <a
+                    href="/downloads/HHOYU-Dental-Imaging-win-x64.exe"
+                    download
+                    className="inline-flex h-10 items-center rounded-full bg-blue-600 px-4 text-xs font-bold text-white transition-colors hover:bg-blue-700"
+                  >
+                    🪟 下载 Windows 桌面客户端
+                  </a>
+                  <a
+                    href="/downloads/HHOYU-Dental-Imaging-mac-arm64.dmg"
+                    download
+                    className="inline-flex h-10 items-center rounded-full bg-gray-800 px-4 text-xs font-bold text-white transition-colors hover:bg-gray-900 dark:bg-gray-200 dark:text-gray-900 dark:hover:bg-gray-300"
+                  >
+                    🍎 下载 Mac 桌面客户端
+                  </a>
+                </div>
                 <p className="mt-3 text-xs leading-relaxed text-blue-700 dark:text-blue-200">
-                  当前为 Windows 测试版。首次安装可能显示“未知发布者”提示，请仅从 HHOYU 官网下载。
-                </p>
-                <p className="mt-3 text-xs text-blue-700 dark:text-blue-200">仅用于辅助展示与交流，不替代医生诊断。</p>
-              </div>
+                  当前支持 Windows 和 Mac 桌面版。
+                </p>              </div>
             </div>
           </div>
         </div>
