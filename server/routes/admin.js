@@ -12,7 +12,7 @@ const TRAFFIC_CACHE_TTL = 60_000 // 60 seconds
 
 module.exports = function adminRoutes(app) {
   // ── 密码重置（管理员） ──
-  app.post('/api/admin/users/:id/reset-password', authRequired, roleRequired('city'), (req, res) => {
+  app.post('/api/admin/users/:id/reset-password', authRequired, roleRequired('city'), async (req, res) => {
     const targetId = parseInt(req.params.id)
     if (targetId === req.user.id) return res.status(400).json({ error: '不能重置自己的密码' })
 
@@ -21,8 +21,11 @@ module.exports = function adminRoutes(app) {
     if (!auth.canManageRole(req.user.role, target.role)) return res.status(403).json({ error: '无法重置同级或上级用户的密码' })
 
     const defaultPassword = '123456'
+    // ⭐ P0 FIX: hashPassword is async — must await. Previously the Promise was stored
+    // as "[object Promise]" in the DB, making the user permanently unable to log in.
+    const newHash = await auth.hashPassword(defaultPassword)
     db.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now','localtime') WHERE id = ?")
-      .run(auth.hashPassword(defaultPassword), targetId)
+      .run(newHash, targetId)
 
     res.json({ success: true, message: `用户 ${target.username} 的密码已重置为 ${defaultPassword}` })
   })

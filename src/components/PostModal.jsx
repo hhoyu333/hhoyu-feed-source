@@ -99,6 +99,7 @@ const [error, setError] = useState(null)
 const [uploadProgress, setUploadProgress] = useState(0)
 const [videoOriginalSize, setVideoOriginalSize] = useState(0)
 const [shareCost, setShareCost] = useState(0)
+const [visibility, setVisibility] = useState('self')
 const imageInputRef = useRef(null)
 const videoInputRef = useRef(null)
 const textareaRef = useRef(null)
@@ -385,7 +386,7 @@ setLoading(false)
 return
 }
 setUploadProgress(0)
-const ok = await onPost(text.trim(), images, videoFile, shareCost, videoPosterFile, videoFile ? (p) => setUploadProgress(p) : null)
+const ok = await onPost(text.trim(), images, videoFile, shareCost, videoPosterFile, videoFile ? (p) => setUploadProgress(p) : null, null, visibility)
 if (ok) { setText(''); setImages([]); setVideoFile(null); setVideoPosterFile(null); setUploadProgress(0); if (videoUrl) { URL.revokeObjectURL(videoUrl); setVideoUrl(null) }; onClose() }
 else setError('发布失败，请重试')
 } catch (err) { 
@@ -531,6 +532,12 @@ title="设置分享价格">
 <option value="0">🔄 免费分享</option>
 <option value="5">🪙 5 徽章</option><option value="10">🪙 10 徽章</option>
 <option value="20">🪙 20 徽章</option><option value="50">🪙 50 徽章</option>
+</select>
+<select value={visibility} onChange={e => setVisibility(e.target.value)}
+className="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full px-2 py-1 text-gray-600 dark:text-gray-400 outline-none focus:ring-1 focus:ring-blue-400 cursor-pointer"
+title="可见范围">
+<option value="public">🌐 公开</option>
+<option value="self">🔒 仅自己</option>
 </select>
 {text.length > 0 && (
 <div className="flex items-center gap-1.5">

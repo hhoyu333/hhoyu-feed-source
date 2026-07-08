@@ -160,12 +160,13 @@ export function useFeed(currentUser, apiCall, isLoggedIn, tab = 'for-you') {
   }, [feedKey, fetchFeed, queryClient])
 
   // ── Post: send to API, optimistically prepend to first page cache ──
-  const handlePost = useCallback(async (content, images = [], video = null, shareCost = 0, videoPoster = null, onProgress = null, existingVideoUrl = null) => {
+  const handlePost = useCallback(async (content, images = [], video = null, shareCost = 0, videoPoster = null, onProgress = null, existingVideoUrl = null, visibility = 'public') => {
     try {
       if (isLoggedIn && apiCall) {
         const fd = new FormData()
         fd.append('content', content)
         fd.append('shareCost', String(shareCost))
+        fd.append('visibility', visibility)
         for (let i = 0; i < images.length; i++) {
           try {
             const [header, b64] = images[i].split(',')
@@ -225,6 +226,7 @@ export function useFeed(currentUser, apiCall, isLoggedIn, tab = 'for-you') {
           likes: 0, liked: false, comments: 0, shares: 0,
           bookmarks: 0, bookmarked: false, retweets: 0, retweeted: false,
           shareCost,
+          visibility: result.visibility || visibility || 'public',
           createdAt: Date.now(),
           replies: [],
         }

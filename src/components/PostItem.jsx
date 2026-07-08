@@ -10,6 +10,7 @@ function PostItem({ tweet, isOwner, onDelete, onLike, onComment, onBookmark, onR
   const [showMenu, setShowMenu] = useState(false)
   const [showMobileMenu, setShowMobileMenu] = useState(false)
   const [isTouchDevice, setIsTouchDevice] = useState(false)
+  const [localVisibility, setLocalVisibility] = useState(tweet.visibility || 'public')
   const menuRef = useRef(null)
   const [lightboxImg, setLightboxImg] = useState(null)
   const [imageZoom, setImageZoom] = useState(1)
@@ -60,11 +61,29 @@ function PostItem({ tweet, isOwner, onDelete, onLike, onComment, onBookmark, onR
     setVideoPosterFailed(false)
   }, [tweet.videoPoster])
 
+  useEffect(() => {
+    setLocalVisibility(tweet.visibility || 'public')
+  }, [tweet.visibility])
+
   // Admin and provincial can delete any post (unless permission toggled off)
   const canDelete = isOwner || (
     (user?.role === 'admin' || user?.role === 'provincial') &&
     !(user?.permissions && user.permissions.canDelete === false)
   )
+
+  const handleToggleVisibility = async () => {
+    const newVis = localVisibility === 'self' ? 'public' : 'self'
+    try {
+      await apiCall('/api/posts/' + tweet.id + '/visibility', {
+        method: 'PUT',
+        body: JSON.stringify({ visibility: newVis })
+      })
+      setLocalVisibility(newVis)
+      toast(newVis === 'self' ? '已设为仅自己可见' : '已设为公开', 'success')
+    } catch (e) {
+      toast(e.message || '修改失败', 'error')
+    }
+  }
 
   // Collection of all images for lightbox
   const allImages = tweet.images || (tweet.image ? [tweet.image] : [])
@@ -149,6 +168,17 @@ function PostItem({ tweet, isOwner, onDelete, onLike, onComment, onBookmark, onR
               <span className="text-gray-500 dark:text-gray-400 whitespace-nowrap" title={new Date(tweet.createdAt).toLocaleString()}>
                 {timeAgo}
               </span>
+              {isOwner && localVisibility === 'self' && (
+                <>
+                  <span className="text-gray-400 dark:text-gray-500 mx-1" aria-hidden="true">·</span>
+                  <span className="text-amber-500 dark:text-amber-400 text-xs font-medium whitespace-nowrap flex items-center gap-0.5" title="仅自己可见">
+                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                    仅自己
+                  </span>
+                </>
+              )}
             </div>
             <div className="flex items-center gap-0.5">
               {/* Three-dot button + mobile popup wrapper */}
@@ -193,6 +223,28 @@ function PostItem({ tweet, isOwner, onDelete, onLike, onComment, onBookmark, onR
                         删除
                       </button>
                     )}
+                    {isOwner && (
+                      <button
+                        data-no-card-open
+                        onClick={(e) => {
+                          stopCardOpen(e)
+                          setShowMobileMenu(false)
+                          handleToggleVisibility()
+                        }}
+                        className="w-full px-4 py-3 text-left text-amber-500 hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-3 text-sm font-medium transition-colors"
+                      >
+                        {localVisibility === 'self' ? (
+                          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+                          </svg>
+                        ) : (
+                          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                          </svg>
+                        )}
+                        {localVisibility === 'self' ? '设为公开' : '设为仅自己可见'}
+                      </button>
+                    )}
                     <button
                       data-no-card-open
                       onClick={(e) => {
@@ -228,6 +280,24 @@ function PostItem({ tweet, isOwner, onDelete, onLike, onComment, onBookmark, onR
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                   </svg>
+                </button>
+              )}
+              {!isTouchDevice && isOwner && showMenu && (
+                <button
+                  data-no-card-open
+                  onClick={(e) => { stopCardOpen(e); handleToggleVisibility() }}
+                  className={`transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full touch-manipulation ${localVisibility === 'self' ? 'text-amber-400 hover:text-amber-600 hover:bg-amber-50' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100'}`}
+                  title={localVisibility === 'self' ? '设为公开' : '设为仅自己可见'}
+                >
+                  {localVisibility === 'self' ? (
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                  ) : (
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+                    </svg>
+                  )}
                 </button>
               )}
               {!isTouchDevice && showMenu && (

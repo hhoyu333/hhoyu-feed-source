@@ -232,6 +232,7 @@ module.exports = function postsRoutes(app, deps = {}) {
   ]), verifyUploadedMedia, imageModeration, validateContentLength, contentFilter, async (req, res) => {
     try {
       let { content } = req.body
+      const visibility = (req.body.visibility === 'self') ? 'self' : 'public'
       const shareCost = Math.max(0, Math.min(100, parseInt(req.body.shareCost) || 0)) // clamp 0-100
       const imageFiles = req.files?.images || []
       const videoFiles = req.files?.video || []
@@ -376,8 +377,8 @@ module.exports = function postsRoutes(app, deps = {}) {
       }
 
       const result = db.prepare(
-        'INSERT INTO posts (user_id, content, images, video_url, share_cost, post_type, article_title, article_html) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(req.user.id, content || '', JSON.stringify(imageUrls), videoUrl, shareCost, isArticle ? 'article' : 'post', articleTitle, articleHtml)
+        'INSERT INTO posts (user_id, content, images, video_url, visibility, share_cost, post_type, article_title, article_html) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(req.user.id, content || '', JSON.stringify(imageUrls), videoUrl, visibility, shareCost, isArticle ? 'article' : 'post', articleTitle, articleHtml)
       if (isArticle && imageUrls.length > 0) {
         const updateAsset = db.prepare('UPDATE article_assets SET post_id = ? WHERE user_id = ? AND url = ?')
         for (const url of imageUrls) updateAsset.run(result.lastInsertRowid, req.user.id, url)
@@ -408,6 +409,7 @@ module.exports = function postsRoutes(app, deps = {}) {
       res.json({
         ...post,
         ...articleFields(post),
+        visibility: post.visibility || 'public',
         images: JSON.parse(post.images || '[]'),
         video_url: post.video_url || '',
         videoPoster: fallbackPosterUrl,
@@ -491,9 +493,10 @@ module.exports = function postsRoutes(app, deps = {}) {
           WHERE (p.user_id IN (${followedIds.length ? followedIds.map(() => '?').join(',') : '0'})
             OR rt.retweetedByUserId IS NOT NULL)
             AND p.is_deleted = 0
+            AND (p.visibility = 'public' OR p.user_id = ?)
           ORDER BY sort_time DESC
           LIMIT ? OFFSET ?
-        `).all(...followedIds, ...followedIds, limit, offset)
+        `).all(...followedIds, ...followedIds, currentUserId, limit, offset)
 
         // Clear retweetedBy for posts where the author is already followed —
         // we only flag it when the post appears *because* someone retweeted it.
@@ -507,7 +510,7 @@ module.exports = function postsRoutes(app, deps = {}) {
         }
       } else {
         posts = db.prepare(
-          "SELECT p.*, COALESCE(u.display_name, '已注销用户') as userName, COALESCE(u.username, 'deleted') as userHandle, u.avatar as userAvatar, u.verified_at as userVerified FROM posts p LEFT JOIN users u ON p.user_id = u.id WHERE p.is_deleted = 0 ORDER BY p.created_at DESC LIMIT ? OFFSET ?"
+          "SELECT p.*, COALESCE(u.display_name, '已注销用户') as userName, COALESCE(u.username, 'deleted') as userHandle, u.avatar as userAvatar, u.verified_at as userVerified FROM posts p LEFT JOIN users u ON p.user_id = u.id WHERE p.is_deleted = 0 AND p.visibility = 'public' ORDER BY p.created_at DESC LIMIT ? OFFSET ?"
         ).all(limit, offset)
       }
     } else {
@@ -530,12 +533,13 @@ module.exports = function postsRoutes(app, deps = {}) {
           LEFT JOIN post_retweets self_rt ON self_rt.post_id = p.id AND self_rt.user_id = ?
           LEFT JOIN users rt_u ON rt_u.id = self_rt.user_id
           WHERE p.is_deleted = 0
+            AND (p.visibility = 'public' OR p.user_id = ?)
           ORDER BY sort_time DESC,
             (p.likes * 1 + p.comments_count * 2 + p.retweets_count * 3 + p.bookmarks_count * 1 + p.shares * 2) * 1.0
               / MAX(1.0, (julianday('now') - julianday(p.created_at)) * 24 + 1) DESC,
             p.created_at DESC
           LIMIT ? OFFSET ?`
-        ).all(currentUserId, limit, offset)
+        ).all(currentUserId, currentUserId, limit, offset)
       } else {
         posts = db.prepare(
           `SELECT p.*,
@@ -546,6 +550,7 @@ module.exports = function postsRoutes(app, deps = {}) {
           FROM posts p
           LEFT JOIN users u ON p.user_id = u.id
           WHERE p.is_deleted = 0
+            AND p.visibility = 'public'
           ORDER BY (p.likes * 1 + p.comments_count * 2 + p.retweets_count * 3 + p.bookmarks_count * 1 + p.shares * 2) * 1.0
             / MAX(1.0, (julianday('now') - julianday(p.created_at)) * 24 + 1) DESC,
             p.created_at DESC
@@ -634,6 +639,7 @@ module.exports = function postsRoutes(app, deps = {}) {
         bookmarks: p.bookmarks_count || 0,
         retweets: p.retweets_count || 0,
         shareCost: p.share_cost || 0,
+        visibility: p.visibility || 'public',
         liked: liked.has(postId),
         bookmarked: bookmarked.has(postId),
         retweeted: retweeted.has(postId),
@@ -678,7 +684,7 @@ module.exports = function postsRoutes(app, deps = {}) {
       FROM posts_fts f
       JOIN posts p ON p.id = f.rowid
       LEFT JOIN users u ON p.user_id = u.id
-      WHERE posts_fts MATCH ? AND p.is_deleted = 0
+      WHERE posts_fts MATCH ? AND p.is_deleted = 0 AND p.visibility = 'public'
       ORDER BY rank
       LIMIT ? OFFSET ?
     `).all(q, limit, offset)
@@ -738,6 +744,10 @@ module.exports = function postsRoutes(app, deps = {}) {
       "SELECT p.*, COALESCE(u.display_name, '已注销用户') as userName, COALESCE(u.username, 'deleted') as userHandle, u.avatar as userAvatar, u.verified_at as userVerified FROM posts p LEFT JOIN users u ON p.user_id = u.id WHERE p.id = ? AND p.is_deleted = 0"
     ).get(postId)
     if (!p) return res.status(404).json({ error: '帖子不存在' })
+    // Self-only posts are only visible to the author
+    if (p.visibility === 'self' && p.user_id !== currentUserId) {
+      return res.status(404).json({ error: '帖子不存在' })
+    }
 
     let liked = false, bookmarked = false, retweeted = false
     if (currentUserId) {
@@ -782,6 +792,7 @@ module.exports = function postsRoutes(app, deps = {}) {
       bookmarks: p.bookmarks_count || 0,
       retweets: p.retweets_count || 0,
       shareCost: p.share_cost || 0,
+      visibility: p.visibility || 'public',
       liked,
       bookmarked,
       retweeted,
@@ -1074,6 +1085,18 @@ module.exports = function postsRoutes(app, deps = {}) {
     const replies = rows.map(formatReply)
     const count = db.prepare('SELECT COUNT(*) as c FROM post_replies WHERE post_id = ? AND is_deleted = 0').get(postId).c
     res.json({ replies, hasMore: offset + limit < count, total: count })
+  })
+
+  // Update post visibility (owner only)
+  app.put('/api/posts/:id/visibility', authRequired, (req, res) => {
+    const postId = parseInt(req.params.id.replace('p', ''))
+    const post = db.prepare('SELECT user_id, visibility FROM posts WHERE id = ? AND is_deleted = 0').get(postId)
+    if (!post) return res.status(404).json({ error: '帖子不存在' })
+    if (post.user_id !== req.user.id) return res.status(403).json({ error: '只能修改自己的帖子' })
+
+    const newVisibility = req.body.visibility === 'self' ? 'self' : 'public'
+    db.prepare("UPDATE posts SET visibility = ? WHERE id = ?").run(newVisibility, postId)
+    res.json({ visibility: newVisibility })
   })
 
   // Delete post (soft delete — content preserved for audit compliance)

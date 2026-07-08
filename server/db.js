@@ -479,6 +479,16 @@ db.exec(`
 // Run schema migrations
 runMigrations(db)
 
+// ── Post visibility migration (public / self) ──
+;(function runVisibilityMigration() {
+  const cols = db.prepare("PRAGMA table_info(posts)").all().map(c => c.name)
+  if (!cols.includes('visibility')) {
+    db.exec("ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','self'))")
+    db.exec("CREATE INDEX IF NOT EXISTS idx_posts_visibility ON posts(visibility)")
+    console.log('Migrated posts: added visibility column')
+  }
+})()
+
 // ── IM System Migration (Phase 1: Conversations, Message types, Receipts) ──
 ;(function runImMigrations() {
   // 1. Conversations table
